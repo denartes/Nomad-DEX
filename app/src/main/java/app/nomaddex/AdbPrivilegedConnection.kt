@@ -1,0 +1,271 @@
+package app.nomaddex
+
+import android.content.Context
+import com.trinadhthatakula.wadb.Wadb
+import com.trinadhthatakula.wadb.WadbSession
+import com.trinadhthatakula.wadb.WadbTerminal
+import java.io.BufferedReader
+import java.io.Closeable
+import java.io.InputStreamReader
+import java.util.concurrent.CompletableFuture
+import java.util.concurrent.Executors
+import java.util.concurrent.TimeUnit
+import java.util.concurrent.atomic.AtomicBoolean
+import java.util.concurrent.atomic.AtomicLong
+
+class AdbPrivilegedConnection(
+    context: Context,
+    private val onStatus: (String) -> Unit
+) : Closeable {
+    private val appContext = context.applicationContext
+    private val worker = Executors.newSingleThreadExecutor()
+    private val requestIds = AtomicLong()
+    private val closed = AtomicBoolean(false)
+    private val pending = mutableMapOf<Long, CompletableFuture<String>>()
+    private val requestLock = Any()
+    @Volatile private var serviceReady = CompletableFuture<Unit>()
+    @Volatile private var session: WadbSession? = null
+    @Volatile private var terminal: WadbTerminal? = null
+    @Volatile var pairingPort: Int? = null
+        private set
+    @Volatile var connectionPort: Int? = null
+        private set
+    private var pairingDiscovery: Closeable? = null
+    private var connectionDiscovery: Closeable? = null
+
+    val paired: Boolean
+        get() = runCatching { Wadb.isSupported() && Wadb.hasIdentity(IDENTITY) }.getOrDefault(false)
+
+    fun startDiscovery() {
+        if (closed.get()) return
+        if (!Wadb.isSupported()) {
+            onStatus("Wireless ADB pairing requires Android 12 or later.")
+            return
+        }
+        try {
+            runCatching { pairingDiscovery?.close() }
+            runCatching { connectionDiscovery?.close() }
+            pairingDiscovery = Wadb.discoverPairingPort(
+                appContext,
+                {
+                    pairingPort = it
+                    onStatus(if (it == null) "Pairing dialog is not currently advertising." else "Wireless debugging pairing port found.")
+                },
+                { onStatus("Pairing-port discovery failed: ${it.message}") },
+                { onStatus("Pairing service lookup: ${it.message}") }
+            )
+            connectionDiscovery = Wadb.discoverConnectionPort(
+                appContext,
+                {
+                    connectionPort = it
+                    onStatus(if (it == null) "Wireless debugging connection is unavailable." else "Wireless debugging connection port found.")
+                    if (it != null && paired && session == null) connectAsync()
+                },
+                { onStatus("ADB connection discovery failed: ${it.message}") },
+                { onStatus("ADB service lookup: ${it.message}") }
+            )
+        } catch (failure: Exception) {
+            onStatus("Could not start wireless debugging discovery: ${failure.message}")
+        }
+    }
+
+    fun pair(code: String, onComplete: (Result<Unit>) -> Unit) {
+        if (closed.get()) {
+            onComplete(Result.failure(IllegalStateException("NomadDEX's ADB connection is closed.")))
+            return
+        }
+        val port = pairingPort
+        if (!Wadb.isSupported()) {
+            onComplete(Result.failure(IllegalStateException("Wireless ADB requires Android 12 or later.")))
+            return
+        }
+        if (port == null) {
+            onComplete(Result.failure(IllegalStateException(
+                "No pairing port found. Enable Wireless debugging, open Pair device with pairing code, and retry."
+            )))
+            return
+        }
+        worker.execute {
+            val result = runCatching {
+                Wadb.pair(port, code, IDENTITY, "NomadDEX")
+                val deadline = System.currentTimeMillis() + 15_000
+                while (connectionPort == null && System.currentTimeMillis() < deadline) Thread.sleep(100)
+                val shell = connectToShell()
+                shell.close()
+            }
+            onComplete(result)
+        }
+    }
+
+    fun connectAsync(onComplete: ((Result<Unit>) -> Unit)? = null) {
+        if (closed.get()) {
+            onComplete?.invoke(Result.failure(IllegalStateException("NomadDEX's ADB connection is closed.")))
+            return
+        }
+        if (!paired) {
+            onComplete?.invoke(Result.failure(IllegalStateException("Pair NomadDEX in Wireless debugging first.")))
+            return
+        }
+        worker.execute {
+            val result = runCatching {
+                ensureConnected()
+            }
+            onComplete?.invoke(result)
+        }
+    }
+
+    fun startSession(): Result<DesktopSession> = runCatching {
+        val response = request("START", 35)
+        val values = response.split('|')
+        check(values.size == 3) { "Invalid privileged service response." }
+        DesktopSession(values[0].toInt(), values[1].toInt(), values[2].toInt())
+    }
+
+    fun stopSession(): Result<Unit> = runCatching {
+        request("STOP", 15).let { }
+    }
+
+    fun listDisplays(): Result<String> = runCatching { request("LIST", 15) }
+
+    fun startStream(): Result<StreamInfo> = runCatching {
+        val values = request("STREAM", 15).split('|')
+        check(values.size == 4) { "Invalid display stream response." }
+        StreamInfo(values[0].toInt(), values[1], values[2].toInt(), values[3].toInt())
+    }
+
+    private fun connectToShell(): WadbSession {
+        val deadline = System.currentTimeMillis() + 15_000
+        while (connectionPort == null && System.currentTimeMillis() < deadline) Thread.sleep(100)
+        val port = connectionPort
+            ?: error("Wireless debugging is paired, but its connection port has not been discovered.")
+        val connected = Wadb.connect(port, IDENTITY)
+        val uid = connected.shell("id -u").stdout.trim()
+        check(uid == "2000") {
+            "Expected the Android shell identity (UID 2000), but ADB reported UID $uid."
+        }
+        return connected
+    }
+
+    @Synchronized
+    private fun ensureConnected() {
+        if (terminal != null) return
+        val adb = connectToShell()
+        val interactive = adb.openTerminal()
+        serviceReady = CompletableFuture()
+        session = adb
+        terminal = interactive
+        Thread({
+            try {
+                BufferedReader(InputStreamReader(interactive.output, Charsets.UTF_8)).useLines { lines ->
+                    lines.forEach { line -> receiveLine(line.trimEnd('\r')) }
+                }
+            } catch (failure: Exception) {
+                onStatus("ADB shell connection ended: ${failure.message ?: "connection lost"}")
+            } finally {
+                serviceReady.completeExceptionally(IllegalStateException("ADB shell service exited."))
+                synchronized(this) {
+                    if (terminal === interactive) {
+                        terminal = null
+                        session = null
+                    }
+                }
+                runCatching { interactive.close() }
+                runCatching { adb.close() }
+                failPending("ADB shell connection was lost.")
+                retryConnection()
+            }
+        }, "NomadDEX-ADB-output").apply {
+            isDaemon = true
+            start()
+        }
+        val apkPath = appContext.applicationInfo.sourceDir
+        val quotedPath = "'" + apkPath.replace("'", "'\\''") + "'"
+        interactive.sendLine(
+            "CLASSPATH=$quotedPath app_process /system/bin app.nomaddex.privileged.ShellEntry"
+        )
+        try {
+            serviceReady.get(15, TimeUnit.SECONDS)
+        } catch (failure: Exception) {
+            runCatching { interactive.close() }
+            terminal = null
+            session = null
+            throw IllegalStateException("Could not start the shell-privileged DeX service: ${failure.message}", failure)
+        }
+        onStatus("Wireless ADB shell and privileged service connected.")
+    }
+
+    private fun request(operation: String, timeoutSeconds: Long): String = synchronized(requestLock) {
+        ensureConnected()
+        val id = requestIds.incrementAndGet()
+        val result = CompletableFuture<String>()
+        synchronized(pending) { pending[id] = result }
+        try {
+            terminal?.sendLine("$id:$operation")
+                ?: error("The shell service is not connected.")
+            result.get(timeoutSeconds, TimeUnit.SECONDS)
+        } finally {
+            synchronized(pending) { pending.remove(id) }
+        }
+    }
+
+    private fun receiveLine(line: String) {
+        val prefix = "NOMADDEX:"
+        if (!line.startsWith(prefix)) return
+        val parts = line.split(':', limit = 4)
+        if (parts.size < 4) return
+        if (parts[1] == "READY") {
+            if (parts[2] == "OK") serviceReady.complete(Unit)
+            else serviceReady.completeExceptionally(IllegalStateException(parts[3]))
+            return
+        }
+        val id = parts[1].toLongOrNull() ?: return
+        val future = synchronized(pending) { pending[id] } ?: return
+        if (parts[2] == "OK") future.complete(parts[3])
+        else future.completeExceptionally(IllegalStateException(parts[3]))
+    }
+
+    private fun failPending(message: String) {
+        synchronized(pending) {
+            pending.values.forEach { it.completeExceptionally(IllegalStateException(message)) }
+            pending.clear()
+        }
+    }
+
+    private fun retryConnection() {
+        if (closed.get() || !paired) return
+        runCatching {
+            worker.execute {
+                for (attempt in 1..3) {
+                    if (closed.get() || terminal != null) return@execute
+                    try {
+                        Thread.sleep(attempt * 1_000L)
+                        if (connectionPort == null) continue
+                        ensureConnected()
+                        onStatus("Wireless ADB shell reconnected.")
+                        return@execute
+                    } catch (failure: Exception) {
+                        onStatus("ADB reconnect attempt $attempt failed: ${failure.message}")
+                    }
+                }
+            }
+        }
+    }
+
+    override fun close() {
+        if (!closed.compareAndSet(false, true)) return
+        runCatching { terminal?.sendLine("0:QUIT") }
+        runCatching { terminal?.close() }
+        runCatching { session?.close() }
+        runCatching { pairingDiscovery?.close() }
+        runCatching { connectionDiscovery?.close() }
+        worker.shutdownNow()
+        failPending("NomadDEX ADB connection was closed.")
+    }
+
+    data class DesktopSession(val displayId: Int, val width: Int, val height: Int)
+    data class StreamInfo(val port: Int, val token: String, val width: Int, val height: Int)
+
+    companion object {
+        private const val IDENTITY = "nomaddex"
+    }
+}

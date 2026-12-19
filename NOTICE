@@ -8,7 +8,19 @@ Contributors, licensed under the Apache License, Version 2.0. The upstream
 project and source are available at
 https://github.com/Aureliano021/ScrcpyDex/tree/v2.1.1/server.
 
-The applicable license text is included in LICENSE-THIRD-PARTY. No source from
-scrcpy or Dextop is included in this repository. NomadDEX also redistributes
-the Shizuku-API library under the MIT License; its license is included in
-LICENSE-THIRD-PARTY.
+The WADB Android library is distributed as an application dependency under the
+Apache License, Version 2.0. Copyright 2026 Trinadh Thatakula. Source:
+https://github.com/trinadhthatakula/WADB
+
+The Kotlin Standard Library is distributed as an application dependency under
+the Apache License, Version 2.0. Copyright JetBrains s.r.o. and Kotlin
+Programming Language contributors. Source: https://github.com/JetBrains/kotlin
+
+WADB includes spake2-boringssl, Copyright 2026 The spake2-boringssl Authors.
+Its protocol logic and constants follow BoringSSL, Copyright 2016 The BoringSSL
+Authors, licensed under Apache-2.0. Field arithmetic follows TweetNaCl, which
+is in the public domain. No code from other SPAKE2 implementations was used.
+
+The WADB SPAKE2 implementation carries the additional attribution and license
+notices included in LICENSE-THIRD-PARTY. No source from scrcpy or Dextop is
+included in this repository.

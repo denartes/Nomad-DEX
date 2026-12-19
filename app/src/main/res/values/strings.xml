@@ -3,7 +3,6 @@
     <string name="start_dex">Start DeX</string>
     <string name="stop_dex">Stop DeX</string>
     <string name="open_desktop">Open DeX desktop</string>
-    <string name="permission_setup">Set up Shizuku</string>
+    <string name="permission_setup">Set up wireless debugging</string>
     <string name="session_idle">No active DeX session</string>
-    <string name="shizuku_missing">Install and start Shizuku, then grant NomadDEX permission.</string>
 </resources>

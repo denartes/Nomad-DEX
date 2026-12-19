@@ -18,6 +18,15 @@ object DisplayDiscovery {
             .singleOrNull()
     }
 
+    fun desktopCandidateMatchingReceiver(
+        displays: List<DisplayCandidate>,
+        receiver: DisplayCandidate
+    ): DisplayCandidate? {
+        return eligibleDisplays(displays)
+            .filter { it.id != receiver.id && it.width == receiver.width && it.height == receiver.height }
+            .singleOrNull()
+    }
+
     private fun eligibleDisplays(displays: List<DisplayCandidate>) = displays.filter {
         it.id != 0 &&
             it.width > 0 &&
