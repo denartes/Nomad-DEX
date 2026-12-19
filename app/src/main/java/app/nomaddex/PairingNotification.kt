@@ -9,14 +9,17 @@ import android.content.Context
 import android.content.Intent
 import android.content.pm.PackageManager
 import android.graphics.drawable.Icon
+import android.net.Uri
 import android.os.Build
 
 object PairingNotification {
     const val ACTION_PAIR = "app.nomaddex.action.PAIR"
     const val ACTION_RESUME = "app.nomaddex.action.RESUME"
     private const val CHANNEL_ID = "wireless_pairing_heads_up_v2"
-    private const val NOTIFICATION_ID = 1001
+    const val NOTIFICATION_ID = 1001
     private const val REMOTE_INPUT_KEY = "pairing_code"
+    const val EXTRA_PAIRING_PORT = "pairing_port"
+    const val EXTRA_PAIRING_DISCOVERED_AT = "pairing_discovered_at"
 
     fun notificationsEnabled(context: Context): Boolean {
         val manager = context.getSystemService(NotificationManager::class.java)
@@ -31,7 +34,9 @@ object PairingNotification {
         context: Context,
         stage: StartupStage,
         includePairingInput: Boolean = stage == StartupStage.WAITING_FOR_PAIRING_CODE,
-        alertAgain: Boolean = false
+        alertAgain: Boolean = false,
+        endpoint: AdbEndpoint? = null,
+        message: String? = null
     ) {
         if (Build.VERSION.SDK_INT >= 33 &&
             context.checkSelfPermission(android.Manifest.permission.POST_NOTIFICATIONS) !=
@@ -64,17 +69,19 @@ object PairingNotification {
         val builder = Notification.Builder(context, CHANNEL_ID)
             .setSmallIcon(android.R.drawable.stat_sys_warning)
             .setContentTitle(context.getString(R.string.app_name))
-            .setContentText(notificationMessage(context, stage))
+            .setContentText(message ?: notificationMessage(context, stage))
             .setCategory(Notification.CATEGORY_STATUS)
             .setOnlyAlertOnce(!alertAgain)
             .setOngoing(true)
             .setContentIntent(resumePendingIntent)
-        if (includePairingInput) {
-            val pairingIntent = Intent(context, MainActivity::class.java).apply {
+        if (includePairingInput && endpoint != null) {
+            val pairingIntent = Intent(context, PairingReplyService::class.java).apply {
                 action = ACTION_PAIR
-                addFlags(Intent.FLAG_ACTIVITY_CLEAR_TOP or Intent.FLAG_ACTIVITY_SINGLE_TOP)
+                putExtra(EXTRA_PAIRING_PORT, endpoint.port)
+                putExtra(EXTRA_PAIRING_DISCOVERED_AT, endpoint.discoveredAtMillis)
+                data = Uri.parse("nomaddex://pair/${endpoint.port}/${endpoint.discoveredAtMillis}")
             }
-            val pairingPendingIntent = PendingIntent.getActivity(
+            val pairingPendingIntent = PendingIntent.getForegroundService(
                 context,
                 NOTIFICATION_ID,
                 pairingIntent,
@@ -120,6 +127,15 @@ object PairingNotification {
             ?.getCharSequence(REMOTE_INPUT_KEY)
             ?.toString()
             ?.trim()
+
+    fun foregroundNotification(context: Context, message: String): Notification =
+        Notification.Builder(context, CHANNEL_ID)
+            .setSmallIcon(android.R.drawable.stat_sys_warning)
+            .setContentTitle(context.getString(R.string.app_name))
+            .setContentText(message)
+            .setCategory(Notification.CATEGORY_STATUS)
+            .setOngoing(true)
+            .build()
 
     fun cancel(context: Context) {
         context.getSystemService(NotificationManager::class.java).cancel(NOTIFICATION_ID)

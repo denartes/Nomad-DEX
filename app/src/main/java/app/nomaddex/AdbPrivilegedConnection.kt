@@ -35,12 +35,17 @@ class AdbPrivilegedConnection(
         private set
     @Volatile var wirelessDebuggingAdvertised = false
         private set
+    @Volatile var pairingEndpoint: AdbEndpoint? = null
+        private set
+    @Volatile var connectionEndpoint: AdbEndpoint? = null
+        private set
     @Volatile private var pairingServiceAdvertised = false
     @Volatile private var connectionServiceAdvertised = false
     @Volatile private var manualPairingPort: Int? = readManualPort(MANUAL_PAIRING_PORT)
     @Volatile private var manualConnectionPort: Int? = readManualPort(MANUAL_CONNECTION_PORT)
     private var pairingDiscovery: Closeable? = null
     private var connectionDiscovery: Closeable? = null
+    private val discoveryGeneration = AtomicLong()
 
     private val pairingPreferences = appContext.getSharedPreferences(PAIRING_PREFERENCES, Context.MODE_PRIVATE)
 
@@ -75,32 +80,74 @@ class AdbPrivilegedConnection(
         }
         manualPairingPort = readManualPort(MANUAL_PAIRING_PORT)
         manualConnectionPort = readManualPort(MANUAL_CONNECTION_PORT)
+        val generation = discoveryGeneration.incrementAndGet()
+        pairingPort = null
+        connectionPort = null
+        pairingEndpoint = null
+        connectionEndpoint = null
+        pairingServiceAdvertised = false
+        connectionServiceAdvertised = false
+        wirelessDebuggingAdvertised = false
+        AdbDiagnostics.record(appContext, "mDNS discovery started generation=$generation; cleared previous endpoints")
         try {
             runCatching { pairingDiscovery?.close() }
             runCatching { connectionDiscovery?.close() }
             pairingDiscovery = Wadb.discoverPairingPort(
                 appContext,
                 {
+                    if (generation != discoveryGeneration.get() || closed.get()) return@discoverPairingPort
                     pairingServiceAdvertised = it != null
                     wirelessDebuggingAdvertised = pairingServiceAdvertised || connectionServiceAdvertised
-                    pairingPort = manualPairingPort ?: it
-                    onStatus(if (pairingPort == null) "Pairing dialog is not currently advertising." else "Wireless debugging pairing port found.")
+                    pairingEndpoint = AdbEndpoint.select(it, null, System.currentTimeMillis())
+                    pairingPort = pairingEndpoint?.port
+                    AdbDiagnostics.record(
+                        appContext,
+                        "mDNS pairing service ${if (it == null) "lost" else "resolved"} generation=$generation advertisedPort=$it selected=${pairingEndpoint?.port} manualFallback=${pairingEndpoint?.manualFallback}"
+                    )
+                    onStatus(if (pairingPort == null) "Pairing dialog is not currently advertising." else "Wireless debugging pairing endpoint discovered.")
                 },
-                { onStatus("Pairing-port discovery failed: ${it.message}") },
-                { onStatus("Pairing service lookup: ${it.message}") }
+                {
+                    if (generation == discoveryGeneration.get()) {
+                        AdbDiagnostics.record(appContext, "mDNS pairing discovery failed generation=$generation: ${it.message}")
+                        onStatus("Pairing-port discovery failed: ${it.message}")
+                    }
+                },
+                {
+                    if (generation == discoveryGeneration.get()) {
+                        AdbDiagnostics.record(appContext, "mDNS pairing service unresolved generation=$generation: ${it.message}")
+                        onStatus("Pairing service lookup: ${it.message}")
+                    }
+                }
             )
             connectionDiscovery = Wadb.discoverConnectionPort(
                 appContext,
                 {
+                    if (generation != discoveryGeneration.get() || closed.get()) return@discoverConnectionPort
                     connectionServiceAdvertised = it != null
                     wirelessDebuggingAdvertised = pairingServiceAdvertised || connectionServiceAdvertised
-                    connectionPort = manualConnectionPort ?: it
-                    onStatus(if (connectionPort == null) "Wireless debugging connection is unavailable." else "Wireless debugging connection port found.")
+                    connectionEndpoint = AdbEndpoint.select(it, manualConnectionPort, System.currentTimeMillis())
+                    connectionPort = connectionEndpoint?.port
+                    AdbDiagnostics.record(
+                        appContext,
+                        "mDNS connection service ${if (it == null) "lost" else "resolved"} generation=$generation advertisedPort=$it selected=${connectionEndpoint?.port} manualFallback=${connectionEndpoint?.manualFallback}"
+                    )
+                    onStatus(if (connectionPort == null) "Wireless debugging connection is unavailable." else "Wireless debugging connection endpoint discovered.")
                 },
-                { onStatus("ADB connection discovery failed: ${it.message}") },
-                { onStatus("ADB service lookup: ${it.message}") }
+                {
+                    if (generation == discoveryGeneration.get()) {
+                        AdbDiagnostics.record(appContext, "mDNS connection discovery failed generation=$generation: ${it.message}")
+                        onStatus("ADB connection discovery failed: ${it.message}")
+                    }
+                },
+                {
+                    if (generation == discoveryGeneration.get()) {
+                        AdbDiagnostics.record(appContext, "mDNS connection service unresolved generation=$generation: ${it.message}")
+                        onStatus("ADB service lookup: ${it.message}")
+                    }
+                }
             )
         } catch (failure: Exception) {
+            AdbDiagnostics.record(appContext, "mDNS discovery start failed generation=$generation: ${failure.message}")
             onStatus("Could not start wireless debugging discovery: ${failure.message}")
         }
     }
@@ -108,12 +155,18 @@ class AdbPrivilegedConnection(
     fun refreshManualPorts() {
         manualPairingPort = readManualPort(MANUAL_PAIRING_PORT)
         manualConnectionPort = readManualPort(MANUAL_CONNECTION_PORT)
-        pairingPort = manualPairingPort
-        connectionPort = manualConnectionPort
+        pairingPort = null
+        connectionPort = null
+        pairingEndpoint = null
+        connectionEndpoint = null
     }
+
+    fun pair(code: String, onComplete: (Result<Unit>) -> Unit) =
+        pair(code, pairingEndpoint, onComplete)
 
     fun pair(
         code: String,
+        endpoint: AdbEndpoint?,
         onComplete: (Result<Unit>) -> Unit
     ) {
         if (closed.get()) {
@@ -126,18 +179,21 @@ class AdbPrivilegedConnection(
         }
         worker.execute {
             val result = runCatching {
-                val pairingDeadline = System.currentTimeMillis() + 20_000
-                while (pairingPort == null && System.currentTimeMillis() < pairingDeadline) {
-                    Thread.sleep(100)
+                val selectedEndpoint = endpoint
+                    ?: error("No advertised pairing endpoint was attached to this code prompt. Keep Android's pairing dialog open and retry.")
+                check(!selectedEndpoint.manualFallback) {
+                    "Pairing service was not discovered. A troubleshooting port cannot be used for interactive pairing."
                 }
-                val port = pairingPort
-                    ?: error("No pairing port found. Keep Android's pairing-code dialog open and try again.")
+                AdbDiagnostics.record(
+                    appContext,
+                    "pairing exchange starting endpoint=127.0.0.1:${selectedEndpoint.port} discoveredAt=${selectedEndpoint.discoveredAtMillis}"
+                )
                 val previousFingerprint = identityFingerprint()
                 check(pairingPreferences.edit().remove(CONFIRMED_IDENTITY)
                     .putBoolean(PAIRING_FAILED, true).commit()) {
                     "Could not save pairing progress."
                 }
-                val pairing = Wadb.pair(port, code, IDENTITY, "NomadDEX")
+                val pairing = Wadb.pair(selectedEndpoint.port, code, IDENTITY, "NomadDEX")
                 check(pairing.deviceGuid.isNotBlank()) { "Pairing returned no device identity." }
                 val fingerprint = identityFingerprint()
                     ?: error("Pairing completed, but its local identity could not be verified.")
@@ -148,13 +204,20 @@ class AdbPrivilegedConnection(
                     .putBoolean(PAIRING_FAILED, false).commit()) {
                     "Could not save confirmed pairing."
                 }
+                AdbDiagnostics.record(
+                    appContext,
+                    "pairing protocol confirmed endpoint=127.0.0.1:${selectedEndpoint.port} deviceGuid=${pairing.deviceGuid}"
+                )
                 Unit
+            }
+            result.exceptionOrNull()?.let {
+                AdbDiagnostics.record(appContext, "pairing protocol failed: ${FailureDetails.describe("Pairing", it, code)}")
             }
             onComplete(result)
         }
     }
 
-    fun connectAsync(onComplete: ((Result<Unit>) -> Unit)? = null) {
+    fun connectAsync(endpoint: AdbEndpoint? = connectionEndpoint, onComplete: ((Result<Unit>) -> Unit)? = null) {
         if (closed.get()) {
             onComplete?.invoke(Result.failure(IllegalStateException("NomadDEX's ADB connection is closed.")))
             return
@@ -163,9 +226,20 @@ class AdbPrivilegedConnection(
             onComplete?.invoke(Result.failure(IllegalStateException("Pair NomadDEX in Wireless debugging first.")))
             return
         }
+        val selectedEndpoint = endpoint
+        if (selectedEndpoint == null) {
+            onComplete?.invoke(Result.failure(IllegalStateException("No current ADB connection endpoint is available.")))
+            return
+        }
         worker.execute {
             val result = runCatching {
-                ensureConnected()
+                ensureConnected(selectedEndpoint)
+            }
+            result.exceptionOrNull()?.let {
+                AdbDiagnostics.record(
+                    appContext,
+                    "ADB connection failed endpoint=127.0.0.1:${selectedEndpoint.port}: ${FailureDetails.describe("TLS/ADB connection", it)}"
+                )
             }
             onComplete?.invoke(result)
         }
@@ -195,17 +269,17 @@ class AdbPrivilegedConnection(
             .getInt(key, 0)
             .takeIf { it in 1..65535 }
 
-    private fun connectToShell(): WadbSession {
-        val deadline = System.currentTimeMillis() + 15_000
-        while (connectionPort == null && System.currentTimeMillis() < deadline) Thread.sleep(100)
-        val port = connectionPort
-            ?: error("Wireless debugging is paired, but its connection port has not been discovered.")
+    private fun connectToShell(endpoint: AdbEndpoint): WadbSession {
         val fingerprint = identityFingerprint()
             ?: error("The local ADB identity could not be verified.")
         check(pairingEvidence != PairingEvidence.IDENTITY_CHANGED) {
             "The local ADB identity changed since pairing. Pair again."
         }
-        val connected = Wadb.connect(port, IDENTITY)
+        AdbDiagnostics.record(
+            appContext,
+            "ADB TLS connection attempt endpoint=127.0.0.1:${endpoint.port} manualFallback=${endpoint.manualFallback}"
+        )
+        val connected = Wadb.connect(endpoint.port, IDENTITY)
         try {
             check(fingerprint == identityFingerprint()) { "The local ADB identity changed during connection." }
             val uid = connected.shell("id -u").stdout.trim()
@@ -220,9 +294,9 @@ class AdbPrivilegedConnection(
     }
 
     @Synchronized
-    private fun ensureConnected() {
+    private fun ensureConnected(endpoint: AdbEndpoint) {
         if (terminal != null) return
-        val adb = connectToShell()
+        val adb = connectToShell(endpoint)
         val interactive = adb.openTerminal()
         serviceReady = CompletableFuture()
         session = adb

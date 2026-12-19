@@ -29,6 +29,7 @@ class MainActivity : Activity() {
     private var state = StartupState()
     private var forcePairing = false
     private var discoveryStarted = false
+    private var notifiedPairingEndpoint: AdbEndpoint? = null
     private var connectionAttemptRunning = false
     private var settingsOpenedForCurrentWait = false
     @Volatile private var shuttingDown = false
@@ -285,6 +286,22 @@ class MainActivity : Activity() {
         if (state.stage == StartupStage.WAITING_FOR_PAIRING_SERVICE && connection.pairingPort != null) {
             transition(StartupEvent.PAIRING_SERVICE_FOUND)
         }
+        if (state.stage == StartupStage.WAITING_FOR_PAIRING_CODE) {
+            val endpoint = connection.pairingEndpoint
+            if (endpoint == null && notifiedPairingEndpoint != null) {
+                notifiedPairingEndpoint = null
+                PairingNotification.show(this, StartupStage.WAITING_FOR_PAIRING_SERVICE, includePairingInput = false)
+            } else if (endpoint != null && endpoint != notifiedPairingEndpoint) {
+                notifiedPairingEndpoint = endpoint
+                PairingNotification.show(
+                    this,
+                    StartupStage.WAITING_FOR_PAIRING_CODE,
+                    includePairingInput = true,
+                    alertAgain = true,
+                    endpoint = endpoint
+                )
+            }
+        }
         if (needsPairing()) return
         if (connection.connectionPort != null && state.stage == StartupStage.CONNECTING) {
             connectAndStart()
@@ -462,11 +479,14 @@ class MainActivity : Activity() {
         state = StartupStateMachine.transition(state, event)
         renderState()
         if (StartupStateMachine.shouldAlertPairingCodeNotification(previousStage, state.stage)) {
+            val endpoint = connection.pairingEndpoint
+            notifiedPairingEndpoint = endpoint
             PairingNotification.show(
                 this,
                 state.stage,
-                includePairingInput = true,
-                alertAgain = true
+                includePairingInput = endpoint != null,
+                alertAgain = true,
+                endpoint = endpoint
             )
             return
         }

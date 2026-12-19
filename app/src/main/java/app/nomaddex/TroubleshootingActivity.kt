@@ -29,6 +29,10 @@ class TroubleshootingActivity : Activity() {
             appendLine()
             appendLine("Latest status: ${intent.getStringExtra(EXTRA_STATUS) ?: "No diagnostic status available."}")
             append("Last failure: ${intent.getStringExtra(EXTRA_LAST_FAILURE) ?: "None"}")
+            appendLine()
+            appendLine()
+            appendLine("Recent ADB diagnostics:")
+            AdbDiagnostics.read(this@TroubleshootingActivity).forEach { appendLine(it) }
         }
 
         val content = LinearLayout(this).apply {
