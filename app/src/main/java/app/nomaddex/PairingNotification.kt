@@ -14,7 +14,7 @@ import android.os.Build
 object PairingNotification {
     const val ACTION_PAIR = "app.nomaddex.action.PAIR"
     const val ACTION_RESUME = "app.nomaddex.action.RESUME"
-    private const val CHANNEL_ID = "wireless_pairing"
+    private const val CHANNEL_ID = "wireless_pairing_heads_up_v2"
     private const val NOTIFICATION_ID = 1001
     private const val REMOTE_INPUT_KEY = "pairing_code"
 
@@ -30,7 +30,8 @@ object PairingNotification {
     fun show(
         context: Context,
         stage: StartupStage,
-        includePairingInput: Boolean = stage == StartupStage.WAITING_FOR_PAIRING_CODE
+        includePairingInput: Boolean = stage == StartupStage.WAITING_FOR_PAIRING_CODE,
+        alertAgain: Boolean = false
     ) {
         if (Build.VERSION.SDK_INT >= 33 &&
             context.checkSelfPermission(android.Manifest.permission.POST_NOTIFICATIONS) !=
@@ -65,7 +66,7 @@ object PairingNotification {
             .setContentTitle(context.getString(R.string.app_name))
             .setContentText(notificationMessage(context, stage))
             .setCategory(Notification.CATEGORY_STATUS)
-            .setOnlyAlertOnce(true)
+            .setOnlyAlertOnce(!alertAgain)
             .setOngoing(true)
             .setContentIntent(resumePendingIntent)
         if (includePairingInput) {
@@ -96,6 +97,7 @@ object PairingNotification {
             ).build()
             builder.addAction(action)
         }
+        if (alertAgain) manager.cancel(NOTIFICATION_ID)
         manager.notify(NOTIFICATION_ID, builder.build())
     }
 

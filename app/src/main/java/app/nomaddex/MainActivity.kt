@@ -418,7 +418,9 @@ class MainActivity : Activity() {
                     diagnosticStatus = it.message ?: "Pairing failed."
                     transition(StartupEvent.PAIRING_FAILED)
                     val pairingPortAvailable = connection.pairingPort != null
-                    if (pairingPortAvailable) transition(StartupEvent.PAIRING_SERVICE_FOUND)
+                    if (pairingPortAvailable) {
+                        transition(StartupEvent.PAIRING_SERVICE_FOUND)
+                    }
                     PairingNotification.show(
                         this,
                         state.stage,
@@ -479,8 +481,18 @@ class MainActivity : Activity() {
     }
 
     private fun transition(event: StartupEvent) {
+        val previousStage = state.stage
         state = StartupStateMachine.transition(state, event)
         renderState()
+        if (StartupStateMachine.shouldAlertPairingCodeNotification(previousStage, state.stage)) {
+            PairingNotification.show(
+                this,
+                state.stage,
+                includePairingInput = true,
+                alertAgain = true
+            )
+            return
+        }
         when (state.stage) {
             StartupStage.IDLE, StartupStage.RUNNING -> PairingNotification.cancel(this)
             StartupStage.WAITING_FOR_LOCAL_NETWORK_PERMISSION,

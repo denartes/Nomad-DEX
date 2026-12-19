@@ -5,6 +5,31 @@ import org.junit.Test
 
 class StartupStateMachineTest {
     @Test
+    fun pairingCodeNotificationAlertsOnlyWhenPairingServiceBecomesAvailable() {
+        assertEquals(
+            true,
+            StartupStateMachine.shouldAlertPairingCodeNotification(
+                StartupStage.WAITING_FOR_PAIRING_SERVICE,
+                StartupStage.WAITING_FOR_PAIRING_CODE
+            )
+        )
+        assertEquals(
+            false,
+            StartupStateMachine.shouldAlertPairingCodeNotification(
+                StartupStage.WAITING_FOR_PAIRING_CODE,
+                StartupStage.WAITING_FOR_PAIRING_CODE
+            )
+        )
+        assertEquals(
+            false,
+            StartupStateMachine.shouldAlertPairingCodeNotification(
+                StartupStage.PAIRING,
+                StartupStage.CONNECTING
+            )
+        )
+    }
+
+    @Test
     fun everyEventHasAnExplicitDestinationStage() {
         val expected = mapOf(
             StartupEvent.START to StartupStage.CHECKING_PREREQUISITES,

@@ -51,6 +51,10 @@ data class StartupState(
 )
 
 object StartupStateMachine {
+    fun shouldAlertPairingCodeNotification(previous: StartupStage, next: StartupStage): Boolean =
+        previous != StartupStage.WAITING_FOR_PAIRING_CODE &&
+            next == StartupStage.WAITING_FOR_PAIRING_CODE
+
     fun transition(state: StartupState, event: StartupEvent): StartupState = when (event) {
         StartupEvent.START, StartupEvent.RETRY ->
             StartupState(StartupStage.CHECKING_PREREQUISITES)
