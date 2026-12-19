@@ -7,6 +7,9 @@ import com.trinadhthatakula.wadb.WadbTerminal
 import java.io.BufferedReader
 import java.io.Closeable
 import java.io.InputStreamReader
+import java.security.KeyStore
+import java.security.MessageDigest
+import java.util.Base64
 import java.util.concurrent.CompletableFuture
 import java.util.concurrent.Executors
 import java.util.concurrent.TimeUnit
@@ -39,8 +42,30 @@ class AdbPrivilegedConnection(
     private var pairingDiscovery: Closeable? = null
     private var connectionDiscovery: Closeable? = null
 
-    val paired: Boolean
+    private val pairingPreferences = appContext.getSharedPreferences(PAIRING_PREFERENCES, Context.MODE_PRIVATE)
+
+    val pairingEvidence: PairingEvidence
+        get() {
+            val fingerprint = runCatching { identityFingerprint() }.getOrNull()
+            return PairingEvidence.from(
+                hasIdentity,
+                fingerprint,
+                pairingPreferences.getString(CONFIRMED_IDENTITY, null),
+                pairingPreferences.getBoolean(PAIRING_FAILED, false)
+            )
+        }
+
+    val hasIdentity: Boolean
         get() = runCatching { Wadb.isSupported() && Wadb.hasIdentity(IDENTITY) }.getOrDefault(false)
+
+    private fun identityFingerprint(): String? {
+        if (!Wadb.isSupported() || !Wadb.hasIdentity(IDENTITY)) return null
+        val certificate = KeyStore.getInstance("AndroidKeyStore").apply { load(null) }
+            .getCertificate("wadb.$IDENTITY") ?: return null
+        return Base64.getEncoder().encodeToString(
+            MessageDigest.getInstance("SHA-256").digest(certificate.publicKey.encoded)
+        )
+    }
 
     fun startDiscovery() {
         if (closed.get()) return
@@ -89,7 +114,6 @@ class AdbPrivilegedConnection(
 
     fun pair(
         code: String,
-        replaceExistingIdentity: Boolean = false,
         onComplete: (Result<Unit>) -> Unit
     ) {
         if (closed.get()) {
@@ -108,8 +132,22 @@ class AdbPrivilegedConnection(
                 }
                 val port = pairingPort
                     ?: error("No pairing port found. Keep Android's pairing-code dialog open and try again.")
-                if (replaceExistingIdentity) Wadb.forgetIdentity(IDENTITY)
-                Wadb.pair(port, code, IDENTITY, "NomadDEX")
+                val previousFingerprint = identityFingerprint()
+                check(pairingPreferences.edit().remove(CONFIRMED_IDENTITY)
+                    .putBoolean(PAIRING_FAILED, true).commit()) {
+                    "Could not save pairing progress."
+                }
+                val pairing = Wadb.pair(port, code, IDENTITY, "NomadDEX")
+                check(pairing.deviceGuid.isNotBlank()) { "Pairing returned no device identity." }
+                val fingerprint = identityFingerprint()
+                    ?: error("Pairing completed, but its local identity could not be verified.")
+                check(previousFingerprint == null || previousFingerprint == fingerprint) {
+                    "The local ADB identity changed during pairing. Pair again."
+                }
+                check(pairingPreferences.edit().putString(CONFIRMED_IDENTITY, fingerprint)
+                    .putBoolean(PAIRING_FAILED, false).commit()) {
+                    "Could not save confirmed pairing."
+                }
                 Unit
             }
             onComplete(result)
@@ -121,7 +159,7 @@ class AdbPrivilegedConnection(
             onComplete?.invoke(Result.failure(IllegalStateException("NomadDEX's ADB connection is closed.")))
             return
         }
-        if (!paired) {
+        if (!hasIdentity) {
             onComplete?.invoke(Result.failure(IllegalStateException("Pair NomadDEX in Wireless debugging first.")))
             return
         }
@@ -162,12 +200,22 @@ class AdbPrivilegedConnection(
         while (connectionPort == null && System.currentTimeMillis() < deadline) Thread.sleep(100)
         val port = connectionPort
             ?: error("Wireless debugging is paired, but its connection port has not been discovered.")
-        val connected = Wadb.connect(port, IDENTITY)
-        val uid = connected.shell("id -u").stdout.trim()
-        check(uid == "2000") {
-            "Expected the Android shell identity (UID 2000), but ADB reported UID $uid."
+        val fingerprint = identityFingerprint()
+            ?: error("The local ADB identity could not be verified.")
+        check(pairingEvidence != PairingEvidence.IDENTITY_CHANGED) {
+            "The local ADB identity changed since pairing. Pair again."
         }
-
+        val connected = Wadb.connect(port, IDENTITY)
+        try {
+            check(fingerprint == identityFingerprint()) { "The local ADB identity changed during connection." }
+            val uid = connected.shell("id -u").stdout.trim()
+            check(uid == "2000") {
+                "Expected the Android shell identity (UID 2000), but ADB reported UID $uid."
+            }
+        } catch (failure: Exception) {
+            runCatching { connected.close() }
+            throw failure
+        }
         return connected
     }
 
@@ -199,7 +247,6 @@ class AdbPrivilegedConnection(
                 runCatching { interactive.close() }
                 runCatching { adb.close() }
                 failPending("ADB shell connection was lost.")
-                retryConnection()
             }
         }, "NomadDEX-ADB-output").apply {
             isDaemon = true
@@ -258,29 +305,6 @@ class AdbPrivilegedConnection(
         }
     }
 
-    private fun retryConnection() {
-        if (closed.get() || !paired) return
-        runCatching {
-            worker.execute {
-                for (attempt in 1..3) {
-                    if (closed.get() || terminal != null) return@execute
-                    try {
-                        Thread.sleep(attempt * 1_000L)
-                        if (connectionPort == null) {
-                            onStatus("ADB reconnect attempt $attempt failed: connection port not discovered.")
-                            continue
-                        }
-                        ensureConnected()
-                        onStatus("Wireless ADB shell reconnected.")
-                        return@execute
-                    } catch (failure: Exception) {
-                        onStatus("ADB reconnect attempt $attempt failed: ${failure.message}")
-                    }
-                }
-            }
-        }
-    }
-
     override fun close() {
         if (!closed.compareAndSet(false, true)) return
         runCatching { terminal?.sendLine("0:QUIT") }
@@ -297,6 +321,9 @@ class AdbPrivilegedConnection(
 
     companion object {
         private const val IDENTITY = "nomaddex"
+        private const val PAIRING_PREFERENCES = "pairing_evidence"
+        private const val CONFIRMED_IDENTITY = "confirmed_identity"
+        private const val PAIRING_FAILED = "pairing_failed"
         private const val PORT_PREFERENCES = "troubleshooting_ports"
         private const val MANUAL_PAIRING_PORT = "manual_pairing_port"
         private const val MANUAL_CONNECTION_PORT = "manual_connection_port"

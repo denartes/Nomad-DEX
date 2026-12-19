@@ -34,6 +34,7 @@ class MainActivity : Activity() {
     @Volatile private var shuttingDown = false
     private var progressAnimator: ObjectAnimator? = null
     @Volatile private var diagnosticStatus = "Wireless debugging has not connected yet."
+    @Volatile private var lastFailure: String? = null
 
     private val pollStartup = object : Runnable {
         override fun run() {
@@ -57,22 +58,10 @@ class MainActivity : Activity() {
                 when {
                     message.startsWith("ADB shell connection ended") &&
                         state.stage == StartupStage.RUNNING -> {
-                        connectionAttemptRunning = true
                         transition(StartupEvent.CONNECTION_LOST)
-                        status.text = "Wireless debugging disconnected. Reconnecting and restoring the DeX desktop…"
-                        scheduleStartupPoll()
-                    }
-                    message == "Wireless ADB shell reconnected." &&
-                        state.stage == StartupStage.CONNECTING -> {
                         connectionAttemptRunning = false
-                        handler.removeCallbacks(pollStartup)
-                        startPrivilegedSession()
-                    }
-                    message.startsWith("ADB reconnect attempt 3 failed") &&
-                        state.stage == StartupStage.CONNECTING -> {
-                        connectionAttemptRunning = false
-                        status.text = "Automatic reconnect failed. Checking Wireless debugging again…"
-                        scheduleStartupPoll()
+                        lastFailure = "Wireless ADB connection: $message"
+                        fail("Wireless debugging disconnected. Press Start DeX to retry.")
                     }
                 }
                 onDiscoveryUpdate()
@@ -102,6 +91,21 @@ class MainActivity : Activity() {
         if (requestCode != TROUBLESHOOTING_REQUEST || resultCode != RESULT_OK) return
         connection.refreshManualPorts()
         discoveryStarted = false
+        if (data?.getBooleanExtra(TroubleshootingActivity.EXTRA_REPAIR, false) == true) {
+            if (state.stage != StartupStage.IDLE && state.stage != StartupStage.FAILED) {
+                android.widget.Toast.makeText(
+                    this,
+                    "Stop the current session or wait for startup to finish before pairing again.",
+                    android.widget.Toast.LENGTH_LONG
+                ).show()
+                return
+            }
+            forcePairing = true
+            settingsOpenedForCurrentWait = false
+            transition(StartupEvent.START)
+            evaluateStartup()
+            return
+        }
         if (state.stage in WAITING_STAGES) evaluateStartup()
     }
 
@@ -131,6 +135,7 @@ class MainActivity : Activity() {
         outState.putString(STATE_STAGE, state.stage.name)
         outState.putString(STATE_FAILED_STAGE, state.failedStage?.name)
         outState.putBoolean(STATE_FORCE_PAIRING, forcePairing)
+        outState.putString(STATE_LAST_FAILURE, lastFailure)
         super.onSaveInstanceState(outState)
     }
 
@@ -198,10 +203,10 @@ class MainActivity : Activity() {
             else -> StartupState(stage, failedStage)
         }
         forcePairing = savedState.getBoolean(STATE_FORCE_PAIRING)
+        lastFailure = savedState.getString(STATE_LAST_FAILURE)
     }
 
     private fun beginStartup() {
-        forcePairing = false
         settingsOpenedForCurrentWait = false
         transition(StartupEvent.START)
         evaluateStartup()
@@ -292,7 +297,7 @@ class MainActivity : Activity() {
         connection.startDiscovery()
     }
 
-    private fun needsPairing() = forcePairing || !connection.paired
+    private fun needsPairing() = forcePairing || !connection.pairingEvidence.canAttemptConnection
 
     private fun transitionToConnecting() {
         if (state.stage != StartupStage.CONNECTING) transition(StartupEvent.CONNECTING_STARTED)
@@ -312,25 +317,8 @@ class MainActivity : Activity() {
             runOnUiThread {
                 connectionAttemptRunning = false
                 connected.onFailure {
-                    diagnosticStatus = it.message ?: "Wireless debugging connection failed."
-                    if (!wirelessDebuggingEnabled()) {
-                        transition(StartupEvent.WIRELESS_DEBUGGING_DISABLED)
-                        settingsOpenedForCurrentWait = true
-                        openDeveloperSettings()
-                        scheduleStartupPoll()
-                        return@onFailure
-                    }
-                    if (connection.connectionPort != null && connection.connectionPort != attemptedPort) {
-                        transition(StartupEvent.CONNECTING_STARTED)
-                        scheduleStartupPoll()
-                        return@onFailure
-                    }
-                    forcePairing = true
-                    transition(StartupEvent.CONNECTION_FAILED)
-                    status.text = "Wireless debugging connection failed. Your saved pairing may have been revoked; reopen the pairing dialog and enter its latest code in the notification."
-                    settingsOpenedForCurrentWait = true
-                    openDeveloperSettings()
-                    scheduleStartupPoll()
+                    lastFailure = FailureDetails.describe("Wireless ADB connection (port $attemptedPort)", it)
+                    fail("Wireless ADB connection failed. Press Start DeX to retry, or use Troubleshooting to pair again.")
                 }.onSuccess {
                     transition(StartupEvent.SHELL_CONNECTED)
                     startPrivilegedSession()
@@ -410,23 +398,11 @@ class MainActivity : Activity() {
         }
         transition(StartupEvent.PAIRING_CODE_SUBMITTED)
         ensureDiscovery()
-        val replaceExistingIdentity = forcePairing
-        forcePairing = false
-        connection.pair(code, replaceExistingIdentity = replaceExistingIdentity) { result ->
+        connection.pair(code) { result ->
             runOnUiThread {
                 result.onFailure {
-                    diagnosticStatus = it.message ?: "Pairing failed."
-                    transition(StartupEvent.PAIRING_FAILED)
-                    val pairingPortAvailable = connection.pairingPort != null
-                    if (pairingPortAvailable) {
-                        transition(StartupEvent.PAIRING_SERVICE_FOUND)
-                    }
-                    PairingNotification.show(
-                        this,
-                        state.stage,
-                        includePairingInput = pairingPortAvailable
-                    )
-                    status.text = "Pairing failed or the code expired. Keep Android's pairing dialog open and enter its latest code in the notification."
+                    lastFailure = FailureDetails.describe("Wireless ADB pairing", it, code)
+                    fail("Wireless debugging pairing failed. Press Start DeX to retry with a new pairing code.")
                 }.onSuccess {
                     forcePairing = false
                     PairingNotification.cancel(this)
@@ -593,7 +569,9 @@ class MainActivity : Activity() {
         startActivityForResult(
             Intent(this, TroubleshootingActivity::class.java)
                 .putExtra(TroubleshootingActivity.EXTRA_STATUS, diagnosticStatus)
-                .putExtra(TroubleshootingActivity.EXTRA_PAIRED, connection.paired)
+                .putExtra(TroubleshootingActivity.EXTRA_LAST_FAILURE, lastFailure)
+                .putExtra(TroubleshootingActivity.EXTRA_IDENTITY_PRESENT, connection.hasIdentity)
+                .putExtra(TroubleshootingActivity.EXTRA_PAIRING_EVIDENCE, connection.pairingEvidence.name)
                 .putExtra(TroubleshootingActivity.EXTRA_PAIRING_PORT, connection.pairingPort ?: -1)
                 .putExtra(TroubleshootingActivity.EXTRA_CONNECTION_PORT, connection.connectionPort ?: -1)
                 .putExtra(TroubleshootingActivity.EXTRA_LOCAL_NETWORK_ALLOWED, hasLocalNetworkPermission())
@@ -627,6 +605,7 @@ class MainActivity : Activity() {
         private const val STATE_STAGE = "startup_stage"
         private const val STATE_FAILED_STAGE = "startup_failed_stage"
         private const val STATE_FORCE_PAIRING = "startup_force_pairing"
+        private const val STATE_LAST_FAILURE = "startup_last_failure"
         private val WAITING_STAGES = setOf(
             StartupStage.WAITING_FOR_LOCAL_NETWORK_PERMISSION,
             StartupStage.WAITING_FOR_NOTIFICATION_PERMISSION,

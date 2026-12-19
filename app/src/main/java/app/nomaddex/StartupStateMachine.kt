@@ -84,7 +84,7 @@ object StartupStateMachine {
             StartupState(StartupStage.STARTING_PRIVILEGED_SERVICE)
         StartupEvent.CONNECTION_FAILED,
         StartupEvent.PAIRING_FAILED ->
-            StartupState(StartupStage.WAITING_FOR_PAIRING_SERVICE, state.stage)
+            StartupState(StartupStage.FAILED, state.stage)
         StartupEvent.SERVICE_STARTED,
         StartupEvent.STREAM_STARTED ->
             StartupState(StartupStage.STARTING_DESKTOP_STREAM)

@@ -44,11 +44,11 @@ class StartupStateMachineTest {
             StartupEvent.PAIRING_SERVICE_FOUND to StartupStage.WAITING_FOR_PAIRING_CODE,
             StartupEvent.PAIRING_CODE_SUBMITTED to StartupStage.PAIRING,
             StartupEvent.PAIRING_SUCCEEDED to StartupStage.CONNECTING,
-            StartupEvent.PAIRING_FAILED to StartupStage.WAITING_FOR_PAIRING_SERVICE,
+            StartupEvent.PAIRING_FAILED to StartupStage.FAILED,
             StartupEvent.CONNECTING_STARTED to StartupStage.CONNECTING,
             StartupEvent.SHELL_CONNECTED to StartupStage.STARTING_PRIVILEGED_SERVICE,
             StartupEvent.CONNECTION_SUCCEEDED to StartupStage.CONNECTING,
-            StartupEvent.CONNECTION_FAILED to StartupStage.WAITING_FOR_PAIRING_SERVICE,
+            StartupEvent.CONNECTION_FAILED to StartupStage.FAILED,
             StartupEvent.CONNECTION_LOST to StartupStage.CONNECTING,
             StartupEvent.SERVICE_STARTING to StartupStage.STARTING_PRIVILEGED_SERVICE,
             StartupEvent.SERVICE_STARTED to StartupStage.STARTING_DESKTOP_STREAM,
@@ -106,21 +106,21 @@ class StartupStateMachineTest {
         state = StartupStateMachine.transition(state, StartupEvent.PAIRING_CODE_SUBMITTED)
         state = StartupStateMachine.transition(state, StartupEvent.PAIRING_FAILED)
 
-        assertEquals(StartupStage.WAITING_FOR_PAIRING_SERVICE, state.stage)
+        assertEquals(StartupStage.FAILED, state.stage)
         assertEquals(StartupStage.PAIRING, state.failedStage)
         assertEquals(StartupStage.CHECKING_PREREQUISITES,
             StartupStateMachine.transition(state, StartupEvent.RETRY).stage)
     }
 
     @Test
-    fun revokedCredentialsCanFallBackToPairingAndStopReturnsToIdle() {
+    fun connectionFailureWaitsForExplicitRetryAndStopReturnsToIdle() {
         var state = StartupStateMachine.transition(StartupState(), StartupEvent.START)
         state = StartupStateMachine.transition(state, StartupEvent.PAIRING_REQUIRED)
         state = StartupStateMachine.transition(state, StartupEvent.PAIRING_SERVICE_FOUND)
         state = StartupStateMachine.transition(state, StartupEvent.PAIRING_CODE_SUBMITTED)
         state = StartupStateMachine.transition(state, StartupEvent.PAIRING_SUCCEEDED)
         state = StartupStateMachine.transition(state, StartupEvent.CONNECTION_FAILED)
-        assertEquals(StartupStage.WAITING_FOR_PAIRING_SERVICE, state.stage)
+        assertEquals(StartupStage.FAILED, state.stage)
         assertEquals(StartupStage.CONNECTING, state.failedStage)
 
         state = StartupStateMachine.transition(state, StartupEvent.RETRY)

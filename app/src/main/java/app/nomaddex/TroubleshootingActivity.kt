@@ -10,6 +10,7 @@ import android.view.Gravity
 import android.widget.Button
 import android.widget.EditText
 import android.widget.LinearLayout
+import android.widget.ScrollView
 import android.widget.TextView
 import android.widget.Toast
 
@@ -21,11 +22,13 @@ class TroubleshootingActivity : Activity() {
             appendLine("Device: ${Build.MANUFACTURER} ${Build.MODEL}")
             appendLine("Local network access: ${permissionStatus(EXTRA_LOCAL_NETWORK_ALLOWED)}")
             appendLine("Notifications: ${permissionStatus(EXTRA_NOTIFICATIONS_ALLOWED)}")
-            appendLine("Wireless debugging paired: ${intent.getBooleanExtra(EXTRA_PAIRED, false)}")
+            appendLine("Local ADB identity present: ${intent.getBooleanExtra(EXTRA_IDENTITY_PRESENT, false)}")
+            appendLine("Pairing exchange: ${pairingStatus()}")
             appendLine("Pairing port: ${formatPort(EXTRA_PAIRING_PORT)}")
             appendLine("Connection port: ${formatPort(EXTRA_CONNECTION_PORT)}")
             appendLine()
-            append("Latest status: ${intent.getStringExtra(EXTRA_STATUS) ?: "No diagnostic status available."}")
+            appendLine("Latest status: ${intent.getStringExtra(EXTRA_STATUS) ?: "No diagnostic status available."}")
+            append("Last failure: ${intent.getStringExtra(EXTRA_LAST_FAILURE) ?: "None"}")
         }
 
         val content = LinearLayout(this).apply {
@@ -70,6 +73,13 @@ class TroubleshootingActivity : Activity() {
             }
         })
         content.addView(Button(this).apply {
+            text = getString(R.string.pair_again)
+            setOnClickListener {
+                setResult(RESULT_OK, Intent().putExtra(EXTRA_REPAIR, true))
+                finish()
+            }
+        })
+        content.addView(Button(this).apply {
             text = getString(R.string.open_wireless_settings)
             setOnClickListener {
                 runCatching { startActivity(Intent(Settings.ACTION_APPLICATION_DEVELOPMENT_SETTINGS)) }
@@ -102,8 +112,17 @@ class TroubleshootingActivity : Activity() {
             setOnClickListener { finish() }
         })
         content.gravity = Gravity.CENTER_VERTICAL
-        setContentView(content)
+        setContentView(ScrollView(this).apply { addView(content) })
     }
+
+    private fun pairingStatus(): String =
+        when (intent.getStringExtra(EXTRA_PAIRING_EVIDENCE)) {
+            PairingEvidence.CONFIRMED.name -> "Confirmed by pairing protocol; device authorization may change"
+            PairingEvidence.PAIRING_FAILED.name -> "Not confirmed (last pairing attempt failed or was interrupted)"
+            PairingEvidence.IDENTITY_CHANGED.name -> "Local identity changed since pairing; pair again"
+            PairingEvidence.NO_IDENTITY.name -> "No local identity"
+            else -> "Unknown (local identity alone does not confirm pairing)"
+        }
 
     private fun formatPort(extra: String): String =
         intent.getIntExtra(extra, -1).takeIf { it > 0 }?.toString() ?: "Not discovered"
@@ -136,7 +155,10 @@ class TroubleshootingActivity : Activity() {
         private const val MANUAL_PAIRING_PORT = "manual_pairing_port"
         private const val MANUAL_CONNECTION_PORT = "manual_connection_port"
         const val EXTRA_STATUS = "app.nomaddex.TROUBLESHOOTING_STATUS"
-        const val EXTRA_PAIRED = "app.nomaddex.TROUBLESHOOTING_PAIRED"
+        const val EXTRA_LAST_FAILURE = "app.nomaddex.TROUBLESHOOTING_LAST_FAILURE"
+        const val EXTRA_IDENTITY_PRESENT = "app.nomaddex.TROUBLESHOOTING_IDENTITY_PRESENT"
+        const val EXTRA_PAIRING_EVIDENCE = "app.nomaddex.TROUBLESHOOTING_PAIRING_EVIDENCE"
+        const val EXTRA_REPAIR = "app.nomaddex.TROUBLESHOOTING_REPAIR"
         const val EXTRA_PAIRING_PORT = "app.nomaddex.TROUBLESHOOTING_PAIRING_PORT"
         const val EXTRA_CONNECTION_PORT = "app.nomaddex.TROUBLESHOOTING_CONNECTION_PORT"
         const val EXTRA_LOCAL_NETWORK_ALLOWED = "app.nomaddex.TROUBLESHOOTING_LOCAL_NETWORK"

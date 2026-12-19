@@ -16,13 +16,15 @@ NomadDEX is a standalone native Android application that pairs with the device's
 3. NomadDEX stores its pairing identity in Android Keystore, discovers pairing and connection ports, connects to the shell, starts DeX, and opens the fullscreen landscape desktop. If Android does not return to the app after notification input, tap **Resume Start DeX** in the notification.
 4. On later sessions, tap **Start DeX**; pairing is reused and ports are rediscovered. To stop, leave the viewer and press **Stop DeX**.
 
-Progress and the current startup stage appear above the main action. Failed stages show recovery guidance; **Troubleshooting** provides diagnostics, Android settings shortcuts, and optional manual port overrides when automatic discovery fails. Pairing credentials and connection details are not shown on the primary screen.
+Progress and the current startup stage appear above the main action. On failure, press **Start DeX** to retry; NomadDEX does not repeatedly reopen Android settings. **Troubleshooting** shows the last detailed error, offers an explicit **Pair Wireless debugging again** action, and provides optional manual port overrides. A local Keystore key alone does not confirm pairing or current device authorization. Existing installations without a recorded pairing result can still try their saved identity.
 
 Android may turn Wireless debugging off after reboot or network changes. Re-enable it in Settings; the app retains its pairing identity and reconnects when the service is available. You can revoke the pairing in Android's Wireless debugging settings.
 
 ## Current milestone
 
 The app uses the Apache-2.0 WADB library for same-device wireless pairing, Android Keystore-backed ADB identity, TLS shell authentication, port discovery, and authenticated shell sessions. Its own fixed-command `app_process` service runs with shell UID (2000); the app does not expose a general-purpose shell UI.
+
+WADB 1.0.2 loads the same named Keystore identity for pairing and TLS connection; pairing registers the public key from that identity's certificate. NomadDEX records a successful pairing exchange against the local public-key fingerprint only after WADB returns the device identity. A successful exchange does not guarantee that the device will continue to authorize the key: a later connection failure is reported separately. Samsung-specific TLS interoperability remains unverified without a physical-device retest.
 
 The app-process service starts the retained RTSP loopback session and dynamically identifies a non-primary desktop display. Across the app/shell process boundary, the renderer currently uses hardware H.264 encode/decode over an authenticated loopback socket and decodes directly to the fullscreen `SurfaceView`. No video data is sent off-device. The direct cross-process Surface IPC route remains unavailable through the ADB shell transport; this native codec pipeline is the on-device fallback.
 
