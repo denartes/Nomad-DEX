@@ -371,6 +371,7 @@ class MainActivity : Activity() {
         if (intent?.action != PairingNotification.ACTION_PAIR) return
         val code = PairingNotification.readCode(intent)
         setIntent(Intent(this, MainActivity::class.java))
+        if (!StartupStateMachine.canAcceptPairingCode(state.stage)) return
         PairingNotification.cancel(this)
         if (code == null || code.length != 6 || code.any { it !in '0'..'9' }) {
             diagnosticStatus = "Pairing code expired or was not six digits."

@@ -5,6 +5,18 @@ import org.junit.Test
 
 class StartupStateMachineTest {
     @Test
+    fun pairingReplyIsAcceptedOnlyWhileAwaitingPairingOrAfterColdStart() {
+        val allowed = setOf(
+            StartupStage.IDLE,
+            StartupStage.WAITING_FOR_PAIRING_SERVICE,
+            StartupStage.WAITING_FOR_PAIRING_CODE
+        )
+        StartupStage.values().forEach { stage ->
+            assertEquals(stage in allowed, StartupStateMachine.canAcceptPairingCode(stage))
+        }
+    }
+
+    @Test
     fun pairingCodeNotificationAlertsOnlyWhenPairingServiceBecomesAvailable() {
         assertEquals(
             true,

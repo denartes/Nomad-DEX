@@ -51,6 +51,11 @@ data class StartupState(
 )
 
 object StartupStateMachine {
+    fun canAcceptPairingCode(stage: StartupStage): Boolean =
+        stage == StartupStage.IDLE ||
+            stage == StartupStage.WAITING_FOR_PAIRING_SERVICE ||
+            stage == StartupStage.WAITING_FOR_PAIRING_CODE
+
     fun shouldAlertPairingCodeNotification(previous: StartupStage, next: StartupStage): Boolean =
         previous != StartupStage.WAITING_FOR_PAIRING_CODE &&
             next == StartupStage.WAITING_FOR_PAIRING_CODE
