@@ -11,12 +11,12 @@ NomadDEX is a standalone native Android application that pairs with the device's
 
 ## Use the app
 
-1. Tap **Start DeX**. NomadDEX checks the required Android version and local-network access, requesting permission when needed.
-2. On first use, allow notifications. In Developer options, enable Wireless debugging and select **Pair device with pairing code**. Reply to the NomadDEX notification with the six-digit code while Android's pairing dialog is open.
-3. NomadDEX stores its pairing identity in Android Keystore, discovers the pairing and connection ports, and reconnects automatically when Wireless debugging is available. After pairing, DeX starts and opens in the fullscreen landscape viewer.
-4. On subsequent sessions, tap **Start DeX**. To stop, leave the viewer and use the same action button, which changes to **Stop DeX** while the session is active.
+1. Tap **Start DeX**. NomadDEX checks prerequisites and opens Developer options if Wireless debugging is disabled. A persistent notification tracks setup and provides a resume action.
+2. When Wireless debugging is enabled, NomadDEX reuses its saved pairing credentials or discovers the pairing service over mDNS. If pairing is needed, open Android's **Pair device with pairing code** dialog and enter its six-digit code using the NomadDEX notification action.
+3. NomadDEX stores its pairing identity in Android Keystore, discovers pairing and connection ports, connects to the shell, starts DeX, and opens the fullscreen landscape desktop. If Android does not return to the app after notification input, tap **Resume Start DeX** in the notification.
+4. On later sessions, tap **Start DeX**; pairing is reused and ports are rediscovered. To stop, leave the viewer and press **Stop DeX**.
 
-Use **Troubleshooting** on the main screen for connection diagnostics and direct links to Wireless debugging and notification settings. Pairing credentials and raw connection details are not shown on the main screen.
+Progress and the current startup stage appear above the main action. Failed stages show recovery guidance; **Troubleshooting** provides diagnostics, Android settings shortcuts, and optional manual port overrides when automatic discovery fails. Pairing credentials and connection details are not shown on the primary screen.
 
 Android may turn Wireless debugging off after reboot or network changes. Re-enable it in Settings; the app retains its pairing identity and reconnects when the service is available. You can revoke the pairing in Android's Wireless debugging settings.
 

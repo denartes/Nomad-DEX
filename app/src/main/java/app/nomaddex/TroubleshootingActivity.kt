@@ -8,8 +8,10 @@ import android.os.Bundle
 import android.provider.Settings
 import android.view.Gravity
 import android.widget.Button
+import android.widget.EditText
 import android.widget.LinearLayout
 import android.widget.TextView
+import android.widget.Toast
 
 class TroubleshootingActivity : Activity() {
     override fun onCreate(savedInstanceState: Bundle?) {
@@ -38,6 +40,34 @@ class TroubleshootingActivity : Activity() {
             text = diagnostics
             textSize = 15f
             setPadding(0, 20.dp, 0, 20.dp)
+        })
+        val savedPorts = getSharedPreferences(PORT_PREFERENCES, MODE_PRIVATE)
+        val pairingPort = portInput(
+            savedPorts.getInt(MANUAL_PAIRING_PORT, 0),
+            getString(R.string.manual_pairing_port)
+        )
+        val connectionPort = portInput(
+            savedPorts.getInt(MANUAL_CONNECTION_PORT, 0),
+            getString(R.string.manual_connection_port)
+        )
+        content.addView(pairingPort, matchWidth())
+        content.addView(connectionPort, matchWidth())
+        content.addView(Button(this).apply {
+            text = getString(R.string.save_manual_ports)
+            setOnClickListener {
+                val pairing = parsePort(pairingPort.text.toString())
+                val connection = parsePort(connectionPort.text.toString())
+                if (pairing == INVALID_PORT || connection == INVALID_PORT) {
+                    Toast.makeText(this@TroubleshootingActivity, R.string.invalid_port, Toast.LENGTH_LONG).show()
+                } else {
+                    savedPorts.edit()
+                        .putInt(MANUAL_PAIRING_PORT, pairing ?: 0)
+                        .putInt(MANUAL_CONNECTION_PORT, connection ?: 0)
+                        .apply()
+                    setResult(RESULT_OK)
+                    Toast.makeText(this@TroubleshootingActivity, R.string.manual_ports_saved, Toast.LENGTH_LONG).show()
+                }
+            }
         })
         content.addView(Button(this).apply {
             text = getString(R.string.open_wireless_settings)
@@ -81,9 +111,30 @@ class TroubleshootingActivity : Activity() {
     private fun permissionStatus(extra: String): String =
         if (intent.getBooleanExtra(extra, false)) "Allowed" else "Not allowed"
 
+    private fun portInput(port: Int, hint: String) = EditText(this).apply {
+        inputType = android.text.InputType.TYPE_CLASS_NUMBER
+        this.hint = if (port == 0) hint else "$hint ($port)"
+        if (port != 0) setText(port.toString())
+        setSingleLine(true)
+    }
+
+    private fun parsePort(value: String): Int? {
+        if (value.isBlank()) return null
+        return value.toIntOrNull()?.takeIf { it in 1..65535 } ?: INVALID_PORT
+    }
+
+    private fun matchWidth() = LinearLayout.LayoutParams(
+        LinearLayout.LayoutParams.MATCH_PARENT,
+        LinearLayout.LayoutParams.WRAP_CONTENT
+    )
+
     private val Int.dp: Int get() = (this * resources.displayMetrics.density).toInt()
 
     companion object {
+        private const val INVALID_PORT = -1
+        private const val PORT_PREFERENCES = "troubleshooting_ports"
+        private const val MANUAL_PAIRING_PORT = "manual_pairing_port"
+        private const val MANUAL_CONNECTION_PORT = "manual_connection_port"
         const val EXTRA_STATUS = "app.nomaddex.TROUBLESHOOTING_STATUS"
         const val EXTRA_PAIRED = "app.nomaddex.TROUBLESHOOTING_PAIRED"
         const val EXTRA_PAIRING_PORT = "app.nomaddex.TROUBLESHOOTING_PAIRING_PORT"

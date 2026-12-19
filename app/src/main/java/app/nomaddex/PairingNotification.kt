@@ -13,6 +13,7 @@ import android.os.Build
 
 object PairingNotification {
     const val ACTION_PAIR = "app.nomaddex.action.PAIR"
+    const val ACTION_RESUME = "app.nomaddex.action.RESUME"
     private const val CHANNEL_ID = "wireless_pairing"
     private const val NOTIFICATION_ID = 1001
     private const val REMOTE_INPUT_KEY = "pairing_code"
@@ -26,11 +27,16 @@ object PairingNotification {
         return true
     }
 
-    fun show(context: Context) {
+    fun show(
+        context: Context,
+        stage: StartupStage,
+        includePairingInput: Boolean = stage == StartupStage.WAITING_FOR_PAIRING_CODE
+    ) {
         if (Build.VERSION.SDK_INT >= 33 &&
             context.checkSelfPermission(android.Manifest.permission.POST_NOTIFICATIONS) !=
             PackageManager.PERMISSION_GRANTED
         ) return
+        if (!notificationsEnabled(context)) return
 
         val manager = context.getSystemService(NotificationManager::class.java)
         if (Build.VERSION.SDK_INT >= 26) {
@@ -43,35 +49,68 @@ object PairingNotification {
             )
         }
 
-        val intent = Intent(context, MainActivity::class.java).apply {
-            action = ACTION_PAIR
+        val resumeIntent = Intent(context, MainActivity::class.java).apply {
+            action = ACTION_RESUME
             addFlags(Intent.FLAG_ACTIVITY_CLEAR_TOP or Intent.FLAG_ACTIVITY_SINGLE_TOP)
         }
-        val pendingIntent = PendingIntent.getActivity(
+        val resumePendingIntent = PendingIntent.getActivity(
             context,
-            NOTIFICATION_ID,
-            intent,
-            PendingIntent.FLAG_UPDATE_CURRENT or PendingIntent.FLAG_MUTABLE
+            NOTIFICATION_ID + 1,
+            resumeIntent,
+            PendingIntent.FLAG_UPDATE_CURRENT or PendingIntent.FLAG_IMMUTABLE
         )
-        val input = RemoteInput.Builder(REMOTE_INPUT_KEY)
-            .setLabel(context.getString(R.string.pairing_code_hint))
-            .build()
-        val action = Notification.Action.Builder(
-            Icon.createWithResource(context, android.R.drawable.ic_menu_send),
-            context.getString(R.string.pairing_notification_action),
-            pendingIntent
-        ).addRemoteInput(input).build()
 
-        val notification = Notification.Builder(context, CHANNEL_ID)
+        val builder = Notification.Builder(context, CHANNEL_ID)
             .setSmallIcon(android.R.drawable.stat_sys_warning)
-            .setContentTitle(context.getString(R.string.pairing_notification_title))
-            .setContentText(context.getString(R.string.pairing_notification_text))
+            .setContentTitle(context.getString(R.string.app_name))
+            .setContentText(notificationMessage(context, stage))
             .setCategory(Notification.CATEGORY_STATUS)
             .setOnlyAlertOnce(true)
             .setOngoing(true)
-            .addAction(action)
-            .build()
-        manager.notify(NOTIFICATION_ID, notification)
+            .setContentIntent(resumePendingIntent)
+        if (includePairingInput) {
+            val pairingIntent = Intent(context, MainActivity::class.java).apply {
+                action = ACTION_PAIR
+                addFlags(Intent.FLAG_ACTIVITY_CLEAR_TOP or Intent.FLAG_ACTIVITY_SINGLE_TOP)
+            }
+            val pairingPendingIntent = PendingIntent.getActivity(
+                context,
+                NOTIFICATION_ID,
+                pairingIntent,
+                PendingIntent.FLAG_UPDATE_CURRENT or PendingIntent.FLAG_MUTABLE
+            )
+            val input = RemoteInput.Builder(REMOTE_INPUT_KEY)
+                .setLabel(context.getString(R.string.pairing_code_hint))
+                .build()
+            val action = Notification.Action.Builder(
+                Icon.createWithResource(context, android.R.drawable.ic_menu_send),
+                context.getString(R.string.pairing_notification_action),
+                pairingPendingIntent
+            ).addRemoteInput(input).build()
+            builder.addAction(action)
+        } else {
+            val action = Notification.Action.Builder(
+                Icon.createWithResource(context, android.R.drawable.ic_media_play),
+                context.getString(R.string.resume_startup),
+                resumePendingIntent
+            ).build()
+            builder.addAction(action)
+        }
+        manager.notify(NOTIFICATION_ID, builder.build())
+    }
+
+    private fun notificationMessage(context: Context, stage: StartupStage): String = when (stage) {
+        StartupStage.WAITING_FOR_WIRELESS_DEBUGGING ->
+            context.getString(R.string.waiting_for_wireless_debugging)
+        StartupStage.WAITING_FOR_PAIRING_SERVICE ->
+            context.getString(R.string.waiting_for_pairing_service)
+        StartupStage.WAITING_FOR_PAIRING_CODE ->
+            context.getString(R.string.waiting_for_pairing_code)
+        StartupStage.CONNECTING ->
+            context.getString(R.string.connecting_wireless_debugging)
+        StartupStage.PAIRING ->
+            context.getString(R.string.pairing_in_progress)
+        else -> StartupStateMachine.progressMessage(StartupState(stage))
     }
 
     fun readCode(intent: Intent): String? =

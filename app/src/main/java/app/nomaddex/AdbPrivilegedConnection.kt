@@ -30,6 +30,12 @@ class AdbPrivilegedConnection(
         private set
     @Volatile var connectionPort: Int? = null
         private set
+    @Volatile var wirelessDebuggingAdvertised = false
+        private set
+    @Volatile private var pairingServiceAdvertised = false
+    @Volatile private var connectionServiceAdvertised = false
+    @Volatile private var manualPairingPort: Int? = readManualPort(MANUAL_PAIRING_PORT)
+    @Volatile private var manualConnectionPort: Int? = readManualPort(MANUAL_CONNECTION_PORT)
     private var pairingDiscovery: Closeable? = null
     private var connectionDiscovery: Closeable? = null
 
@@ -42,14 +48,18 @@ class AdbPrivilegedConnection(
             onStatus("Wireless ADB pairing requires Android 12 or later.")
             return
         }
+        manualPairingPort = readManualPort(MANUAL_PAIRING_PORT)
+        manualConnectionPort = readManualPort(MANUAL_CONNECTION_PORT)
         try {
             runCatching { pairingDiscovery?.close() }
             runCatching { connectionDiscovery?.close() }
             pairingDiscovery = Wadb.discoverPairingPort(
                 appContext,
                 {
-                    pairingPort = it
-                    onStatus(if (it == null) "Pairing dialog is not currently advertising." else "Wireless debugging pairing port found.")
+                    pairingServiceAdvertised = it != null
+                    wirelessDebuggingAdvertised = pairingServiceAdvertised || connectionServiceAdvertised
+                    pairingPort = manualPairingPort ?: it
+                    onStatus(if (pairingPort == null) "Pairing dialog is not currently advertising." else "Wireless debugging pairing port found.")
                 },
                 { onStatus("Pairing-port discovery failed: ${it.message}") },
                 { onStatus("Pairing service lookup: ${it.message}") }
@@ -57,9 +67,10 @@ class AdbPrivilegedConnection(
             connectionDiscovery = Wadb.discoverConnectionPort(
                 appContext,
                 {
-                    connectionPort = it
-                    onStatus(if (it == null) "Wireless debugging connection is unavailable." else "Wireless debugging connection port found.")
-                    if (it != null && paired && session == null) connectAsync()
+                    connectionServiceAdvertised = it != null
+                    wirelessDebuggingAdvertised = pairingServiceAdvertised || connectionServiceAdvertised
+                    connectionPort = manualConnectionPort ?: it
+                    onStatus(if (connectionPort == null) "Wireless debugging connection is unavailable." else "Wireless debugging connection port found.")
                 },
                 { onStatus("ADB connection discovery failed: ${it.message}") },
                 { onStatus("ADB service lookup: ${it.message}") }
@@ -69,7 +80,18 @@ class AdbPrivilegedConnection(
         }
     }
 
-    fun pair(code: String, onComplete: (Result<Unit>) -> Unit) {
+    fun refreshManualPorts() {
+        manualPairingPort = readManualPort(MANUAL_PAIRING_PORT)
+        manualConnectionPort = readManualPort(MANUAL_CONNECTION_PORT)
+        pairingPort = manualPairingPort
+        connectionPort = manualConnectionPort
+    }
+
+    fun pair(
+        code: String,
+        replaceExistingIdentity: Boolean = false,
+        onComplete: (Result<Unit>) -> Unit
+    ) {
         if (closed.get()) {
             onComplete(Result.failure(IllegalStateException("NomadDEX's ADB connection is closed.")))
             return
@@ -86,11 +108,9 @@ class AdbPrivilegedConnection(
                 }
                 val port = pairingPort
                     ?: error("No pairing port found. Keep Android's pairing-code dialog open and try again.")
+                if (replaceExistingIdentity) Wadb.forgetIdentity(IDENTITY)
                 Wadb.pair(port, code, IDENTITY, "NomadDEX")
-                val deadline = System.currentTimeMillis() + 15_000
-                while (connectionPort == null && System.currentTimeMillis() < deadline) Thread.sleep(100)
-                val shell = connectToShell()
-                shell.close()
+                Unit
             }
             onComplete(result)
         }
@@ -132,6 +152,11 @@ class AdbPrivilegedConnection(
         StreamInfo(values[0].toInt(), values[1], values[2].toInt(), values[3].toInt())
     }
 
+    private fun readManualPort(key: String): Int? =
+        appContext.getSharedPreferences(PORT_PREFERENCES, Context.MODE_PRIVATE)
+            .getInt(key, 0)
+            .takeIf { it in 1..65535 }
+
     private fun connectToShell(): WadbSession {
         val deadline = System.currentTimeMillis() + 15_000
         while (connectionPort == null && System.currentTimeMillis() < deadline) Thread.sleep(100)
@@ -142,6 +167,7 @@ class AdbPrivilegedConnection(
         check(uid == "2000") {
             "Expected the Android shell identity (UID 2000), but ADB reported UID $uid."
         }
+
         return connected
     }
 
@@ -154,13 +180,15 @@ class AdbPrivilegedConnection(
         session = adb
         terminal = interactive
         Thread({
+            var shellEndMessage = "ADB shell connection ended."
             try {
                 BufferedReader(InputStreamReader(interactive.output, Charsets.UTF_8)).useLines { lines ->
                     lines.forEach { line -> receiveLine(line.trimEnd('\r')) }
                 }
             } catch (failure: Exception) {
-                onStatus("ADB shell connection ended: ${failure.message ?: "connection lost"}")
+                shellEndMessage = "ADB shell connection ended: ${failure.message ?: "connection lost"}"
             } finally {
+                onStatus(shellEndMessage)
                 serviceReady.completeExceptionally(IllegalStateException("ADB shell service exited."))
                 synchronized(this) {
                     if (terminal === interactive) {
@@ -238,7 +266,10 @@ class AdbPrivilegedConnection(
                     if (closed.get() || terminal != null) return@execute
                     try {
                         Thread.sleep(attempt * 1_000L)
-                        if (connectionPort == null) continue
+                        if (connectionPort == null) {
+                            onStatus("ADB reconnect attempt $attempt failed: connection port not discovered.")
+                            continue
+                        }
                         ensureConnected()
                         onStatus("Wireless ADB shell reconnected.")
                         return@execute
@@ -266,5 +297,8 @@ class AdbPrivilegedConnection(
 
     companion object {
         private const val IDENTITY = "nomaddex"
+        private const val PORT_PREFERENCES = "troubleshooting_ports"
+        private const val MANUAL_PAIRING_PORT = "manual_pairing_port"
+        private const val MANUAL_CONNECTION_PORT = "manual_connection_port"
     }
 }
