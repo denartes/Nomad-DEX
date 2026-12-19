@@ -1,0 +1,28 @@
+<resources>
+    <string name="app_name">NomadDEX</string>
+    <string name="start_dex">Start DeX</string>
+    <string name="stop_dex">Stop DeX</string>
+    <string name="ready_to_start">Ready when you are.</string>
+    <string name="troubleshooting">Troubleshooting</string>
+    <string name="pairing_notification_channel">Wireless debugging pairing</string>
+    <string name="pairing_notification_title">Pair NomadDEX with this device</string>
+    <string name="pairing_notification_text">Enter the six-digit code from the Wireless debugging dialog.</string>
+    <string name="pairing_notification_action">Enter pairing code</string>
+    <string name="pairing_code_hint">6-digit pairing code</string>
+    <string name="open_wireless_settings">Open Wireless debugging settings</string>
+    <string name="pair_again">Pair Wireless debugging again</string>
+    <string name="open_app_settings">Open NomadDEX app settings</string>
+    <string name="open_notification_settings">Open notification settings</string>
+    <string name="close">Close</string>
+    <string name="waiting_for_wireless_debugging">Waiting for wireless debugging…</string>
+    <string name="waiting_for_pairing_service">Waiting for Android pairing service…</string>
+    <string name="waiting_for_pairing_code">Waiting for pairing by six-digit code…</string>
+    <string name="connecting_wireless_debugging">Connecting to Wireless debugging…</string>
+    <string name="pairing_in_progress">Pairing with Wireless debugging…</string>
+    <string name="resume_startup">Resume Start DeX</string>
+    <string name="manual_pairing_port">Manual pairing port (blank for automatic)</string>
+    <string name="manual_connection_port">Manual connection port (blank for automatic)</string>
+    <string name="save_manual_ports">Save troubleshooting ports</string>
+    <string name="invalid_port">Ports must be between 1 and 65535, or blank for automatic discovery.</string>
+    <string name="manual_ports_saved">Ports saved. Return to NomadDEX and press Start DeX to retry.</string>
+</resources>
