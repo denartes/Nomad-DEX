@@ -9,13 +9,14 @@ NomadDEX is a standalone native Android application that pairs with the device's
 - The debug APK is written to `app/build/outputs/apk/debug/app-debug.apk`. Android's debug build is signed with the standard debug key.
 - GitHub Actions builds this APK for pushes, pull requests, and manual runs. Download the `nomaddex-debug-apk` artifact from the workflow run.
 
-## First run
+## Use the app
 
-1. Enable Developer options and Wireless debugging in Android Settings.
-2. Open NomadDEX and tap **Open Wireless debugging settings**. Keep the **Pair device with pairing code** dialog visible (split-screen is useful), enter the displayed six-digit code in NomadDEX, and tap **Pair this device**. If the settings screen hides the pairing dialog, use Android split screen or return to NomadDEX while the dialog remains visible.
-3. NomadDEX stores its pairing identity in Android Keystore and automatically rediscovers the authenticated shell connection when Wireless debugging is available.
-4. Tap **Start DeX**. After the RTSP activation and dynamic desktop discovery, the app opens its fullscreen landscape viewer.
-5. Return to NomadDEX and tap **Stop DeX** to end the loopback session.
+1. Tap **Start DeX**. NomadDEX checks the required Android version and local-network access, requesting permission when needed.
+2. On first use, allow notifications. In Developer options, enable Wireless debugging and select **Pair device with pairing code**. Reply to the NomadDEX notification with the six-digit code while Android's pairing dialog is open.
+3. NomadDEX stores its pairing identity in Android Keystore, discovers the pairing and connection ports, and reconnects automatically when Wireless debugging is available. After pairing, DeX starts and opens in the fullscreen landscape viewer.
+4. On subsequent sessions, tap **Start DeX**. To stop, leave the viewer and use the same action button, which changes to **Stop DeX** while the session is active.
+
+Use **Troubleshooting** on the main screen for connection diagnostics and direct links to Wireless debugging and notification settings. Pairing credentials and raw connection details are not shown on the main screen.
 
 Android may turn Wireless debugging off after reboot or network changes. Re-enable it in Settings; the app retains its pairing identity and reconnects when the service is available. You can revoke the pairing in Android's Wireless debugging settings.
 

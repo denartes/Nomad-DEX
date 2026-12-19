@@ -74,19 +74,18 @@ class AdbPrivilegedConnection(
             onComplete(Result.failure(IllegalStateException("NomadDEX's ADB connection is closed.")))
             return
         }
-        val port = pairingPort
         if (!Wadb.isSupported()) {
             onComplete(Result.failure(IllegalStateException("Wireless ADB requires Android 12 or later.")))
             return
         }
-        if (port == null) {
-            onComplete(Result.failure(IllegalStateException(
-                "No pairing port found. Enable Wireless debugging, open Pair device with pairing code, and retry."
-            )))
-            return
-        }
         worker.execute {
             val result = runCatching {
+                val pairingDeadline = System.currentTimeMillis() + 20_000
+                while (pairingPort == null && System.currentTimeMillis() < pairingDeadline) {
+                    Thread.sleep(100)
+                }
+                val port = pairingPort
+                    ?: error("No pairing port found. Keep Android's pairing-code dialog open and try again.")
                 Wadb.pair(port, code, IDENTITY, "NomadDEX")
                 val deadline = System.currentTimeMillis() + 15_000
                 while (connectionPort == null && System.currentTimeMillis() < deadline) Thread.sleep(100)

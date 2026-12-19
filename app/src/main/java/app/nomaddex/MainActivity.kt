@@ -1,16 +1,16 @@
 package app.nomaddex
 
+import android.Manifest
 import android.app.Activity
 import android.content.Intent
+import android.content.pm.PackageManager
 import android.graphics.Color
 import android.os.Build
 import android.os.Bundle
 import android.provider.Settings
 import android.view.Gravity
 import android.widget.Button
-import android.widget.EditText
 import android.widget.LinearLayout
-import android.widget.ScrollView
 import android.widget.TextView
 import com.trinadhthatakula.wadb.Wadb
 import java.util.concurrent.Executors
@@ -19,29 +19,32 @@ class MainActivity : Activity() {
     private val worker = Executors.newSingleThreadExecutor()
     private lateinit var connection: AdbPrivilegedConnection
     private lateinit var status: TextView
-    private lateinit var pairCode: EditText
-    private lateinit var pairingPortLabel: TextView
-    private lateinit var connectionPortLabel: TextView
-    private lateinit var displays: TextView
-    private lateinit var pairButton: Button
     private lateinit var start: Button
-    private lateinit var stop: Button
+    private var active = false
+    private var pairingReplyHandled = false
+    @Volatile private var diagnosticStatus = "Wireless debugging has not connected yet."
 
     override fun onCreate(savedInstanceState: Bundle?) {
         super.onCreate(savedInstanceState)
-        connection = AdbPrivilegedConnection(this) { message ->
-            showStatus(message)
-            refreshPorts()
-        }
+        pairingReplyHandled = savedInstanceState?.getBoolean(STATE_PAIRING_REPLY_HANDLED) ?: false
+        connection = AdbPrivilegedConnection(this) { message -> diagnosticStatus = message }
         createContent()
-        requestLocalNetworkPermissionIfNeeded()
-        updatePairingStatus()
+        if (hasLocalNetworkPermission()) connection.startDiscovery()
+        if (!pairingReplyHandled) handlePairingIntent(intent)
     }
 
     override fun onResume() {
         super.onResume()
-        updatePairingStatus()
-        if (::connection.isInitialized) connection.connectAsync()
+        if (::connection.isInitialized && hasLocalNetworkPermission()) {
+            connection.startDiscovery()
+            if (connection.paired && !active) connection.connectAsync()
+        }
+    }
+
+    override fun onNewIntent(intent: Intent) {
+        super.onNewIntent(intent)
+        setIntent(intent)
+        handlePairingIntent(intent)
     }
 
     override fun onDestroy() {
@@ -50,11 +53,16 @@ class MainActivity : Activity() {
         super.onDestroy()
     }
 
+    override fun onSaveInstanceState(outState: Bundle) {
+        outState.putBoolean(STATE_PAIRING_REPLY_HANDLED, pairingReplyHandled)
+        super.onSaveInstanceState(outState)
+    }
+
     private fun createContent() {
         val content = LinearLayout(this).apply {
             orientation = LinearLayout.VERTICAL
             gravity = Gravity.CENTER
-            setPadding(24.dp, 24.dp, 24.dp, 24.dp)
+            setPadding(32.dp, 32.dp, 32.dp, 32.dp)
             setBackgroundColor(Color.rgb(16, 19, 26))
         }
         content.addView(TextView(this).apply {
@@ -64,104 +72,163 @@ class MainActivity : Activity() {
             gravity = Gravity.CENTER
         }, matchWidth())
 
-        status = label()
-        content.addView(status, matchWidth())
-        content.addView(button("Open Wireless debugging settings") { openWirelessDebuggingSettings() }, matchWidth())
-        pairingPortLabel = label()
-        content.addView(pairingPortLabel, matchWidth())
-        content.addView(TextView(this).apply {
-            text = "Keep “Pair device with pairing code” open. Enter the code shown there:"
+        status = TextView(this).apply {
+            text = getString(R.string.ready_to_start)
+            textSize = 16f
             setTextColor(Color.LTGRAY)
-            textSize = 14f
-        }, matchWidth())
-        pairCode = EditText(this).apply {
-            hint = "6-digit pairing code"
-            inputType = android.text.InputType.TYPE_CLASS_NUMBER
-            filters = arrayOf(android.text.InputFilter.LengthFilter(6))
-            setTextColor(Color.WHITE)
-            setHintTextColor(Color.GRAY)
+            gravity = Gravity.CENTER
+            setPadding(8.dp, 24.dp, 8.dp, 24.dp)
         }
-        content.addView(pairCode, matchWidth())
-        pairButton = button("Pair this device") { pairDevice() }
-        content.addView(pairButton, matchWidth())
+        content.addView(status, matchWidth())
 
-        connectionPortLabel = label()
-        content.addView(connectionPortLabel, matchWidth())
-        start = button(getString(R.string.start_dex)) { startSession() }
-        stop = button(getString(R.string.stop_dex)) { stopSession() }
+        start = Button(this).apply {
+            text = getString(R.string.start_dex)
+            textSize = 18f
+            setOnClickListener {
+                if (active) stopSession() else checkPrerequisites()
+            }
+        }
         content.addView(start, matchWidth())
-        content.addView(stop, matchWidth())
 
-        displays = label()
-        content.addView(displays, matchWidth())
-        setContentView(ScrollView(this).apply { addView(content) })
-        updateButtons(active = false)
+        content.addView(TextView(this).apply {
+            text = getString(R.string.troubleshooting)
+            textSize = 14f
+            gravity = Gravity.CENTER
+            setTextColor(Color.LTGRAY)
+            setPadding(16.dp, 24.dp, 16.dp, 8.dp)
+            isClickable = true
+            isFocusable = true
+            setOnClickListener { openTroubleshooting() }
+        }, matchWidth())
+        setContentView(content)
     }
 
-    private fun pairDevice() {
-        val code = pairCode.text.toString().trim()
-        if (code.length != 6 || code.any { !it.isDigit() }) {
-            showStatus("Enter the six-digit code shown in Android Wireless debugging.")
+    private fun checkPrerequisites() {
+        if (!Wadb.isSupported()) {
+            showStatus("Wireless debugging pairing requires Android 12 or later.")
             return
         }
-        if (connection.pairingPort == null) {
-            showStatus("Pairing port not found. Open the Android pairing-code dialog and try again.")
+        if (!hasLocalNetworkPermission()) {
+            if (Build.VERSION.SDK_INT >= 37) {
+                showStatus("Allow local network access so NomadDEX can find Wireless debugging.")
+                requestPermissions(arrayOf(LOCAL_NETWORK_PERMISSION), LOCAL_NETWORK_REQUEST)
+            } else {
+                showStatus("Local network access is unavailable. Check your Android network settings.")
+            }
             return
         }
-        pairButton.isEnabled = false
-        showStatus("Pairing this app with Android Wireless debugging…")
+        continueStart()
+    }
+
+    private fun continueStart() {
+        connection.startDiscovery()
+        if (connection.paired) {
+            startPairedSession()
+            return
+        }
+        if (!hasNotificationPermission()) {
+            if (Build.VERSION.SDK_INT >= 33) {
+                showStatus("Allow notifications so you can enter the Wireless debugging pairing code securely.")
+                requestPermissions(arrayOf(Manifest.permission.POST_NOTIFICATIONS), NOTIFICATION_REQUEST)
+            } else {
+                showStatus("Enable notifications to pair NomadDEX using the interactive pairing prompt.")
+            }
+            return
+        }
+        if (!PairingNotification.notificationsEnabled(this)) {
+            showStatus("Turn on NomadDEX notifications and the pairing notification in Troubleshooting, then press Start DeX.")
+            return
+        }
+        beginPairingSetup()
+    }
+
+    private fun beginPairingSetup() {
+        PairingNotification.show(this)
+        showStatus(
+            "In Developer options, enable Wireless debugging and choose “Pair device with pairing code.” " +
+                "Enter the code in the NomadDEX notification."
+        )
+        val settings = Intent(Settings.ACTION_APPLICATION_DEVELOPMENT_SETTINGS)
+        try {
+            if (settings.resolveActivity(packageManager) != null) {
+                startActivity(settings)
+            } else {
+                startActivity(Intent(Settings.ACTION_SETTINGS))
+            }
+        } catch (_: Exception) {
+            showStatus("Open Settings → Developer options → Wireless debugging, then enter its pairing code in the NomadDEX notification.")
+        }
+    }
+
+    private fun handlePairingIntent(intent: Intent?) {
+        if (intent?.action != PairingNotification.ACTION_PAIR) return
+        val code = PairingNotification.readCode(intent)
+        pairingReplyHandled = true
+        setIntent(Intent(this, MainActivity::class.java))
+        PairingNotification.cancel(this)
+        if (code == null || code.length != 6 || code.any { it !in '0'..'9' }) {
+            showStatus("Pairing code must contain the six digits shown by Android.")
+            if (hasNotificationPermission()) PairingNotification.show(this)
+            return
+        }
+        if (!hasLocalNetworkPermission()) {
+            showStatus("Allow local network access, then tap Start DeX and reply to the pairing notification again.")
+            if (hasNotificationPermission()) PairingNotification.show(this)
+            return
+        }
+        start.isEnabled = false
+        showStatus("Pairing with Wireless debugging…")
+        connection.startDiscovery()
         connection.pair(code) { result ->
             runOnUiThread {
-                pairButton.isEnabled = true
                 result.onSuccess {
-                    pairCode.text.clear()
-                    showStatus("Paired. Waiting for the Wireless debugging connection service…")
-                    updatePairingStatus()
-                    connection.connectAsync { connected ->
-                        connected.onSuccess { showStatus("Wireless ADB shell connected (UID 2000).") }
-                        connected.onFailure { showStatus("Paired, but could not connect: ${it.message}") }
-                    }
+                    showStatus("Paired. Connecting and starting DeX…")
+                    PairingNotification.cancel(this)
+                    startPairedSession()
                 }.onFailure {
-                    showStatus("Pairing failed: ${it.message ?: "check the code and pairing port"}")
+                    start.isEnabled = true
+                    diagnosticStatus = it.message ?: "Wireless debugging pairing failed."
+                    showStatus("Couldn't pair. Keep the pairing dialog open, check the six-digit code, and reply again. See Troubleshooting for details.")
+                    if (hasNotificationPermission()) PairingNotification.show(this)
                 }
             }
         }
     }
 
-    private fun startSession() {
-        if (!connection.paired) {
-            showStatus("Complete the wireless debugging pairing setup first.")
-            return
-        }
+    private fun startPairedSession() {
         start.isEnabled = false
-        showStatus("Connecting to the authorised Android shell…")
+        showStatus("Connecting to Wireless debugging…")
         connection.connectAsync { connected ->
             connected.onFailure {
                 runOnUiThread {
-                    showStatus("ADB connection failed: ${it.message}")
                     start.isEnabled = true
+                    diagnosticStatus = it.message ?: "Wireless debugging connection failed."
+                    showStatus("Couldn't reconnect. Make sure Wireless debugging is on, then try again. See Troubleshooting for details.")
                 }
             }.onSuccess {
+                showStatus("Starting the privileged DeX service and discovering the desktop…")
                 worker.execute {
-                    val result = connection.startSession()
-                    val stream = result.mapCatching { connection.startStream().getOrThrow() }
+                    val desktop = connection.startSession()
+                    val stream = desktop.mapCatching { connection.startStream().getOrThrow() }
                     runOnUiThread {
                         stream.onSuccess { remote ->
-                            val desktop = result.getOrThrow()
-                            displays.text = "DeX desktop display ${desktop.displayId} · ${desktop.width} × ${desktop.height}"
-                            showStatus("Samsung DeX session is active.")
-                            updateButtons(active = true)
+                            active = true
+                            start.text = getString(R.string.stop_dex)
+                            start.isEnabled = true
+                            showStatus("DeX is running. Press Stop DeX here after leaving the fullscreen viewer.")
                             startActivity(
                                 Intent(this, ViewerActivity::class.java)
-                                    .putExtra(EXTRA_DISPLAY_ID, desktop.displayId)
+                                    .putExtra(EXTRA_DISPLAY_ID, desktop.getOrThrow().displayId)
                                     .putExtra(EXTRA_DISPLAY_WIDTH, remote.width)
                                     .putExtra(EXTRA_DISPLAY_HEIGHT, remote.height)
                                     .putExtra(EXTRA_STREAM_PORT, remote.port)
                                     .putExtra(EXTRA_STREAM_TOKEN, remote.token)
                             )
                         }.onFailure {
-                            showStatus("DeX started, but the viewer could not start: ${it.message}")
-                            updateButtons(active = true)
+                            active = desktop.isSuccess
+                            diagnosticStatus = it.message ?: "DeX activation or desktop streaming failed."
+                            updateStartButton()
+                            showStatus("Couldn't start DeX. Check Wireless debugging and Samsung DeX, then retry. See Troubleshooting for details.")
                         }
                     }
                 }
@@ -170,68 +237,51 @@ class MainActivity : Activity() {
     }
 
     private fun stopSession() {
-        stop.isEnabled = false
+        start.isEnabled = false
+        showStatus("Stopping DeX…")
         worker.execute {
             val result = connection.stopSession()
             runOnUiThread {
                 result.onSuccess {
-                    displays.text = ""
-                    showStatus("DeX session stopped.")
-                    updateButtons(active = false)
+                    active = false
+                    PairingNotification.cancel(this)
+                    showStatus("DeX stopped. Press Start DeX to begin another session.")
                 }.onFailure {
-                    showStatus("Could not stop DeX: ${it.message}")
-                    updateButtons(active = true)
+                    diagnosticStatus = it.message ?: "Stopping the DeX session failed."
+                    showStatus("Couldn't stop DeX. Check Wireless debugging, then retry. See Troubleshooting for details.")
                 }
+                updateStartButton()
             }
         }
     }
 
-    private fun updatePairingStatus() {
-        if (!::connection.isInitialized) return
-        refreshPorts()
-        pairButton.isEnabled = Wadb.isSupported()
-        if (!Wadb.isSupported()) {
-            showStatus("Integrated wireless ADB requires Android 12 or later.")
-            start.isEnabled = false
-            return
-        }
-        if (connection.paired) {
-            showStatus("This installation is paired with Wireless debugging.")
-            connection.connectAsync()
-        } else {
-            showStatus("Pair NomadDEX once using Android Wireless debugging. No companion app is needed.")
-        }
+    private fun updateStartButton() {
+        start.text = getString(if (active) R.string.stop_dex else R.string.start_dex)
+        start.isEnabled = true
     }
 
-    private fun refreshPorts() {
-        if (!::connection.isInitialized || !::pairingPortLabel.isInitialized) return
-        runOnUiThread {
-            pairingPortLabel.text = connection.pairingPort?.let { "Pairing port: $it" }
-                ?: "Pairing port: waiting for Android's pairing dialog…"
-            connectionPortLabel.text = connection.connectionPort?.let { "ADB connection port: $it" }
-                ?: "ADB connection port: waiting for Wireless debugging…"
-        }
+    private fun openTroubleshooting() {
+        startActivity(
+            Intent(this, TroubleshootingActivity::class.java)
+                .putExtra(TroubleshootingActivity.EXTRA_STATUS, diagnosticStatus)
+                .putExtra(TroubleshootingActivity.EXTRA_PAIRED, connection.paired)
+                .putExtra(TroubleshootingActivity.EXTRA_PAIRING_PORT, connection.pairingPort ?: -1)
+                .putExtra(TroubleshootingActivity.EXTRA_CONNECTION_PORT, connection.connectionPort ?: -1)
+                .putExtra(TroubleshootingActivity.EXTRA_LOCAL_NETWORK_ALLOWED, hasLocalNetworkPermission())
+                .putExtra(
+                    TroubleshootingActivity.EXTRA_NOTIFICATIONS_ALLOWED,
+                    hasNotificationPermission() && PairingNotification.notificationsEnabled(this)
+                )
+        )
     }
 
-    private fun openWirelessDebuggingSettings() {
-        val intent = Intent(Settings.ACTION_APPLICATION_DEVELOPMENT_SETTINGS)
-        if (intent.resolveActivity(packageManager) == null) {
-            showStatus("Open Settings → Developer options → Wireless debugging manually.")
-            return
-        }
-        showStatus("Enable Wireless debugging, choose Pair device with pairing code, then enter its code here.")
-        startActivity(intent)
-    }
+    private fun hasLocalNetworkPermission(): Boolean =
+        Build.VERSION.SDK_INT < 37 ||
+            checkSelfPermission(LOCAL_NETWORK_PERMISSION) == PackageManager.PERMISSION_GRANTED
 
-    private fun requestLocalNetworkPermissionIfNeeded() {
-        if (Build.VERSION.SDK_INT >= 37 &&
-            checkSelfPermission("android.permission.ACCESS_LOCAL_NETWORK") != android.content.pm.PackageManager.PERMISSION_GRANTED
-        ) {
-            requestPermissions(arrayOf("android.permission.ACCESS_LOCAL_NETWORK"), LOCAL_NETWORK_REQUEST)
-        } else {
-            connection.startDiscovery()
-        }
-    }
+    private fun hasNotificationPermission(): Boolean =
+        Build.VERSION.SDK_INT < 33 ||
+            checkSelfPermission(Manifest.permission.POST_NOTIFICATIONS) == PackageManager.PERMISSION_GRANTED
 
     override fun onRequestPermissionsResult(
         requestCode: Int,
@@ -239,30 +289,24 @@ class MainActivity : Activity() {
         grantResults: IntArray
     ) {
         super.onRequestPermissionsResult(requestCode, permissions, grantResults)
-        if (requestCode == LOCAL_NETWORK_REQUEST) {
-            if (grantResults.firstOrNull() == android.content.pm.PackageManager.PERMISSION_GRANTED) {
-                connection.startDiscovery()
-            } else {
-                showStatus("Allow local network access so NomadDEX can discover Wireless debugging.")
-            }
+        val request = when (requestCode) {
+            LOCAL_NETWORK_REQUEST -> PermissionRequest.LOCAL_NETWORK
+            NOTIFICATION_REQUEST -> PermissionRequest.NOTIFICATIONS
+            else -> return
         }
-    }
-
-    private fun label() = TextView(this).apply {
-        textSize = 14f
-        setTextColor(Color.LTGRAY)
-        gravity = Gravity.CENTER
-        setPadding(0, 12.dp, 0, 12.dp)
-    }
-
-    private fun button(title: String, action: () -> Unit) = Button(this).apply {
-        text = title
-        setOnClickListener { action() }
-    }
-
-    private fun updateButtons(active: Boolean) {
-        start.isEnabled = !active
-        stop.isEnabled = active
+        if (grantResults.firstOrNull() != PackageManager.PERMISSION_GRANTED) {
+            showStatus(
+                when (request) {
+                    PermissionRequest.LOCAL_NETWORK ->
+                        "Local network access is required. Allow it in Android app settings, then press Start DeX."
+                    PermissionRequest.NOTIFICATIONS ->
+                        "Notifications are needed for secure pairing. Allow them in Android app settings, then press Start DeX."
+                }
+            )
+            return
+        }
+        if (request == PermissionRequest.LOCAL_NETWORK) connection.startDiscovery()
+        continueStart()
     }
 
     private fun showStatus(message: String) {
@@ -277,12 +321,17 @@ class MainActivity : Activity() {
 
     private val Int.dp: Int get() = (this * resources.displayMetrics.density).toInt()
 
+    private enum class PermissionRequest { LOCAL_NETWORK, NOTIFICATIONS }
+
     companion object {
         const val EXTRA_DISPLAY_ID = "app.nomaddex.DISPLAY_ID"
         const val EXTRA_DISPLAY_WIDTH = "app.nomaddex.DISPLAY_WIDTH"
         const val EXTRA_DISPLAY_HEIGHT = "app.nomaddex.DISPLAY_HEIGHT"
         const val EXTRA_STREAM_PORT = "app.nomaddex.STREAM_PORT"
         const val EXTRA_STREAM_TOKEN = "app.nomaddex.STREAM_TOKEN"
+        private const val LOCAL_NETWORK_PERMISSION = "android.permission.ACCESS_LOCAL_NETWORK"
         private const val LOCAL_NETWORK_REQUEST = 201
+        private const val NOTIFICATION_REQUEST = 202
+        private const val STATE_PAIRING_REPLY_HANDLED = "pairing_reply_handled"
     }
 }
