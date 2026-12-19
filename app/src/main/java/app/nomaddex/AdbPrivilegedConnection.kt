@@ -343,7 +343,7 @@ class AdbPrivilegedConnection(
     }
 
     private fun request(operation: String, timeoutSeconds: Long): String = synchronized(requestLock) {
-        ensureConnected()
+        ensureConnected(connectionEndpoint ?: error("No current ADB connection endpoint is available."))
         val id = requestIds.incrementAndGet()
         val result = CompletableFuture<String>()
         synchronized(pending) { pending[id] = result }
