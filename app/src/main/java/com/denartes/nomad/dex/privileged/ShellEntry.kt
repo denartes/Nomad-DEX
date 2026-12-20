@@ -69,7 +69,7 @@ object ShellEntry {
                     }
                     respond(id, "OK", result)
                 } catch (failure: Throwable) {
-                    System.err.println("Nomad DEX request $operation failed:\n${stackTrace(failure)}")
+                    System.err.println("Nomad DEX request ${operation.substringBefore(':')} failed:\n${stackTrace(failure)}")
                     respond(id, "ERROR", diagnostic(failure))
                 }
             }
