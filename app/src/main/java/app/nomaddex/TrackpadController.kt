@@ -30,7 +30,7 @@ data class PointerAction(
     val button: MouseButton? = null,
     val scroll: Int = 0
 ) {
-    enum class Type { MOVE, DOWN, UP, SCROLL }
+    enum class Type { HOVER, MOVE, DOWN, UP, SCROLL }
 }
 
 class TrackpadController(
@@ -41,7 +41,8 @@ class TrackpadController(
     private val touchSlop: Float = 8f,
     private val tapTimeoutMs: Long = 250,
     private val longPressTimeoutMs: Long = 350,
-    private val scrollSlop: Float = 10f
+    private val scrollSlop: Float = 10f,
+    private val doubleTapTimeoutMs: Long = 300
 ) {
     var pointerSensitivity: Float = pointerSensitivity.coerceIn(0.25f, 3f)
     var scrollSensitivity: Float = scrollSensitivity.coerceIn(0.25f, 3f)
@@ -64,6 +65,10 @@ class TrackpadController(
     private var lastCentroidY = 0f
     private var accumulatedScroll = 0f
     private var scrollRemainder = 0f
+    private var lastTapUpTime: Long? = null
+    private var dragCandidate = false
+
+    val dragHoldDelayMs: Long get() = longPressTimeoutMs
 
     init {
         require(desktopWidth > 0 && desktopHeight > 0)
@@ -74,6 +79,8 @@ class TrackpadController(
         multiTouch = false
         dragging = false
         moved = false
+        dragCandidate = lastTapUpTime?.let { timeMs >= it && timeMs - it <= doubleTapTimeoutMs } == true
+        lastTapUpTime = null
         downTime = timeMs
         lastTouchX = x
         lastTouchY = y
@@ -83,6 +90,7 @@ class TrackpadController(
 
     fun onMove(x: Float, y: Float, timeMs: Long, viewWidth: Float, viewHeight: Float): List<PointerAction> {
         if (!touching || multiTouch) return emptyList()
+        val actions = onHold(timeMs).toMutableList()
         val deltaX = x - lastTouchX
         val deltaY = y - lastTouchY
         lastTouchX = x
@@ -93,22 +101,18 @@ class TrackpadController(
             accumulatedX += deltaX
             accumulatedY += deltaY
             val distance = kotlin.math.hypot(accumulatedX, accumulatedY)
-            if (distance < touchSlop) return emptyList()
+            if (distance == 0f || distance < touchSlop) return actions
             val beyondSlop = (distance - touchSlop) / distance
             movementX = accumulatedX * beyondSlop
             movementY = accumulatedY * beyondSlop
             moved = true
         }
 
-        val actions = mutableListOf<PointerAction>()
-        if (!dragging && timeMs - downTime >= longPressTimeoutMs) {
-            dragging = true
-            actions += action(PointerAction.Type.DOWN, MouseButton.PRIMARY)
-        }
+        dragCandidate = false
         val scale = minOf(viewWidth / desktopWidth, viewHeight / desktopHeight)
         if (scale > 0f) {
             moveCursor(movementX * pointerSensitivity / scale, movementY * pointerSensitivity / scale)
-            actions += action(PointerAction.Type.MOVE)
+            actions += action(if (dragging) PointerAction.Type.MOVE else PointerAction.Type.HOVER)
         }
         return actions
     }
@@ -126,12 +130,26 @@ class TrackpadController(
             dragging = false
             return listOf(action(PointerAction.Type.UP, MouseButton.PRIMARY))
         }
-        return if (!moved && timeMs - downTime <= tapTimeoutMs) click(MouseButton.PRIMARY) else emptyList()
+        return if (!moved && timeMs - downTime in 0..tapTimeoutMs) {
+            lastTapUpTime = timeMs
+            click(MouseButton.PRIMARY)
+        } else emptyList()
+    }
+
+    fun onHold(timeMs: Long): List<PointerAction> {
+        if (!touching || multiTouch || moved || dragging || !dragCandidate ||
+            timeMs - downTime < longPressTimeoutMs
+        ) return emptyList()
+        dragCandidate = false
+        dragging = true
+        return listOf(action(PointerAction.Type.DOWN, MouseButton.PRIMARY))
     }
 
     fun onSecondFingerDown(centroidY: Float, timeMs: Long): List<PointerAction> {
         val actions = if (dragging) listOf(action(PointerAction.Type.UP, MouseButton.PRIMARY)) else emptyList()
         dragging = false
+        dragCandidate = false
+        lastTapUpTime = null
         touching = true
         multiTouch = true
         moved = false
@@ -161,6 +179,8 @@ class TrackpadController(
         touching = false
         multiTouch = false
         dragging = false
+        dragCandidate = false
+        lastTapUpTime = null
         return actions
     }
 

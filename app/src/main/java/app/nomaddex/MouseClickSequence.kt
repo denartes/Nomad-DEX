@@ -14,6 +14,18 @@ class MouseClickSequence {
     private val buttons = MouseButtonState()
     val buttonState: Int get() = buttons.mask
 
+    fun movement(x: Int, y: Int, displayId: Int): MouseClickEvent {
+        require(x >= 0 && y >= 0 && displayId > 0)
+        return MouseClickEvent(if (buttonState == 0) 7 else 2, 0, buttonState, x, y, displayId)
+    }
+
+    fun pressedButtons(): List<MouseButton> =
+        MouseButton.entries.filter { buttonState and (if (it == MouseButton.PRIMARY) 1 else 2) != 0 }
+
+    fun restorePressed(button: MouseButton) {
+        buttons.press(button)
+    }
+
     fun transition(pressed: Boolean, button: MouseButton, x: Int, y: Int, displayId: Int): List<MouseClickEvent> {
         require(x >= 0 && y >= 0 && displayId > 0)
         val mask = if (button == MouseButton.PRIMARY) 1 else 2

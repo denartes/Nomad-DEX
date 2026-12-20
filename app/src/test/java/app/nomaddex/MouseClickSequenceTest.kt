@@ -6,6 +6,61 @@ import org.junit.Test
 
 class MouseClickSequenceTest {
     @Test
+    fun trackpadMovementAndExplicitDragProduceExpectedMouseStates() {
+        val trackpad = TrackpadController(1920, 1080)
+        val sequence = MouseClickSequence()
+        fun events(actions: List<PointerAction>): List<MouseClickEvent> = actions.flatMap {
+            when (it.type) {
+                PointerAction.Type.HOVER, PointerAction.Type.MOVE -> listOf(sequence.movement(it.x, it.y, 2))
+                PointerAction.Type.DOWN, PointerAction.Type.UP ->
+                    sequence.transition(it.type == PointerAction.Type.DOWN, it.button!!, it.x, it.y, 2)
+                PointerAction.Type.SCROLL -> emptyList()
+            }
+        }
+        trackpad.onDown(0f, 0f, 0)
+        val hover = events(trackpad.onMove(20f, 0f, 500, 1920f, 1080f))
+        assertEquals(listOf(7), hover.map { it.action })
+        assertEquals(listOf(0), hover.map { it.buttonState })
+        assertTrue(trackpad.onUp(600).isEmpty())
+
+        trackpad.onDown(0f, 0f, 700)
+        events(trackpad.onUp(750))
+        trackpad.onDown(0f, 0f, 800)
+        val drag = events(trackpad.onHold(1150)) +
+            events(trackpad.onMove(20f, 0f, 1200, 1920f, 1080f)) +
+            events(trackpad.onUp(1250))
+        assertEquals(listOf(0, 11, 2, 12, 1), drag.map { it.action })
+        assertEquals(listOf(1, 1, 1, 0, 0), drag.map { it.buttonState })
+        assertEquals(0, sequence.buttonState)
+    }
+
+    @Test
+    fun movementIsHoverUnlessAButtonIsPressed() {
+        val sequence = MouseClickSequence()
+        val hover = sequence.movement(10, 20, 2)
+        assertEquals(7, hover.action)
+        assertEquals(0, hover.buttonState)
+        sequence.transition(true, MouseButton.PRIMARY, 10, 20, 2)
+        assertEquals(2, sequence.movement(11, 21, 2).action)
+        assertEquals(1, sequence.movement(11, 21, 2).buttonState)
+        sequence.transition(false, MouseButton.PRIMARY, 11, 21, 2)
+        assertEquals(7, sequence.movement(12, 22, 2).action)
+        assertEquals(0, sequence.movement(12, 22, 2).buttonState)
+    }
+
+    @Test
+    fun allHeldButtonsCanBeReleasedOnDisconnect() {
+        val sequence = MouseClickSequence()
+        sequence.transition(true, MouseButton.PRIMARY, 10, 20, 2)
+        sequence.transition(true, MouseButton.SECONDARY, 10, 20, 2)
+        val releases = sequence.pressedButtons().flatMap {
+            sequence.transition(false, it, 10, 20, 2)
+        }
+        assertEquals(listOf(12, 12, 1), releases.map { it.action })
+        assertEquals(0, sequence.buttonState)
+        assertTrue(sequence.pressedButtons().isEmpty())
+    }
+    @Test
     fun primaryClickHasCompleteOrderedMouseSequenceAtCursor() {
         val sequence = MouseClickSequence()
         val events = sequence.transition(true, MouseButton.PRIMARY, 980, 550, 7) +

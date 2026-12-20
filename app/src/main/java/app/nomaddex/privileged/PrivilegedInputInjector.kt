@@ -16,6 +16,8 @@ internal class PrivilegedInputInjector(
     private val inject: Method
     private var touchDownTime = 0L
     private val clicks = MouseClickSequence()
+    private var lastX = 0
+    private var lastY = 0
 
     init {
         val type = Class.forName("android.hardware.input.InputManagerGlobal")
@@ -30,6 +32,8 @@ internal class PrivilegedInputInjector(
 
     fun pointer(action: Int, x: Int, y: Int, secondary: Boolean = false) {
         require(x >= 0 && y >= 0)
+        lastX = x
+        lastY = y
         val now = SystemClock.uptimeMillis()
         val down = action == MotionEvent.ACTION_DOWN || action == MotionEvent.ACTION_BUTTON_PRESS
         val up = action == MotionEvent.ACTION_UP || action == MotionEvent.ACTION_BUTTON_RELEASE
@@ -37,47 +41,64 @@ internal class PrivilegedInputInjector(
             if (down && clicks.buttonState == 0) touchDownTime = now
             val button = if (secondary) MouseButton.SECONDARY else MouseButton.PRIMARY
             val sequence = clicks.transition(down, button, x, y, displayId)
-            for (spec in sequence) {
-                val event = motionEvent(touchDownTime, now, spec.action, spec.x, spec.y, spec.buttonState)
-                try {
-                    setDisplayId(event)
-                    if (spec.actionButton != 0) {
-                        MotionEvent::class.java.getMethod("setActionButton", Int::class.javaPrimitiveType)
-                            .invoke(event, spec.actionButton)
+            try {
+                for (spec in sequence) {
+                    val event = motionEvent(touchDownTime, now, spec.action, spec.x, spec.y, spec.buttonState)
+                    try {
+                        setDisplayId(event)
+                        if (spec.actionButton != 0) {
+                            MotionEvent::class.java.getMethod("setActionButton", Int::class.javaPrimitiveType)
+                                .invoke(event, spec.actionButton)
+                        }
+                        val actualDisplayId = event.javaClass.getMethod("getDisplayId").invoke(event)
+                        check(event.source == spec.source && actualDisplayId == spec.displayId &&
+                            event.action == spec.action && event.actionButton == spec.actionButton &&
+                            event.buttonState == spec.buttonState &&
+                            event.x == spec.x.toFloat() && event.y == spec.y.toFloat()
+                        ) { "Mouse button event metadata does not match the requested cursor event." }
+                        val accepted = inject.invoke(inputManager, event, 2) == true
+                        onDiagnostic(
+                            "Mouse injection action=${event.action} actionButton=${event.actionButton} " +
+                                "buttons=${event.buttonState} source=${event.source} display=$actualDisplayId " +
+                                "x=${event.x} y=${event.y} accepted=$accepted"
+                        )
+                        check(accepted) { "Android rejected mouse button injection on display $displayId." }
+                    } finally {
+                        event.recycle()
                     }
-                    val actualDisplayId = event.javaClass.getMethod("getDisplayId").invoke(event)
-                    check(event.source == spec.source && actualDisplayId == spec.displayId &&
-                        event.action == spec.action && event.actionButton == spec.actionButton &&
-                        event.buttonState == spec.buttonState &&
-                        event.x == spec.x.toFloat() && event.y == spec.y.toFloat()
-                    ) { "Mouse button event metadata does not match the requested cursor event." }
-                    val accepted = inject.invoke(inputManager, event, 2) == true
-                    onDiagnostic(
-                        "Mouse injection action=${event.action} actionButton=${event.actionButton} " +
-                            "buttons=${event.buttonState} source=${event.source} display=$actualDisplayId " +
-                            "x=${event.x} y=${event.y} accepted=$accepted"
-                    )
-                    check(accepted) { "Android rejected mouse button injection on display $displayId." }
-                } finally {
-                    event.recycle()
                 }
+            } catch (failure: Throwable) {
+                if (sequence.isNotEmpty()) clicks.restorePressed(button)
+                throw failure
             }
             if (up && clicks.buttonState == 0) touchDownTime = 0
             return
         }
+        val movement = clicks.movement(x, y, displayId)
         val event = motionEvent(
             if (touchDownTime == 0L) now else touchDownTime,
             now,
-            action,
+            movement.action,
             x,
             y,
-            clicks.buttonState
+            movement.buttonState
         )
         try {
             setDisplayId(event)
             inject.invoke(inputManager, event, 0)
         } finally {
             event.recycle()
+        }
+    }
+
+    fun releaseButtons() {
+        for (button in clicks.pressedButtons()) {
+            try {
+                pointer(MotionEvent.ACTION_UP, lastX, lastY, button == MouseButton.SECONDARY)
+            } catch (failure: Throwable) {
+                System.err.println("NomadDEX could not release $button after input disconnect: $failure")
+                failure.printStackTrace(System.err)
+            }
         }
     }
 
@@ -132,7 +153,9 @@ internal class PrivilegedInputInjector(
             id = 0
             toolType = MotionEvent.TOOL_TYPE_MOUSE
         }),
-        arrayOf(pointerCoords(x.toFloat(), y.toFloat())),
+        arrayOf(pointerCoords(x.toFloat(), y.toFloat()).apply {
+            pressure = if (buttonState == 0) 0f else 1f
+        }),
         0,
         buttonState,
         1f,

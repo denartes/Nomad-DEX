@@ -128,14 +128,15 @@ internal class RemoteDisplayStreamer(
                     return
                 }
                 val output = DataOutputStream(socket.getOutputStream())
-                inputClients.replace(socket)
                 fun report(message: String) {
                     message.lines().forEach { detail ->
                         val line = "INPUT: " + detail.replace('\r', ' ')
                         System.err.println(line)
-                        synchronized(output) {
-                            output.write((line + "\n").toByteArray(Charsets.UTF_8))
-                            output.flush()
+                        runCatching {
+                            synchronized(output) {
+                                output.write((line + "\n").toByteArray(Charsets.UTF_8))
+                                output.flush()
+                            }
                         }
                     }
                 }
@@ -145,6 +146,7 @@ internal class RemoteDisplayStreamer(
                     report("Input injector initialization failed: ${failure.stackTraceString()}")
                     return
                 }
+                if (!inputClients.replace(socket, injector::releaseButtons)) return
                 synchronized(output) {
                     output.write("${InputServiceProtocol.ready(displayId)}\n".toByteArray(Charsets.US_ASCII))
                     output.flush()
@@ -169,9 +171,10 @@ internal class RemoteDisplayStreamer(
                         }
                     } else {
                         try {
-                            dispatchInput(injector, line)
+                            inputClients.withActive(socket) { dispatchInput(injector, line) }
                         } catch (failure: Throwable) {
                             report("Input command '$line' failed: ${failure.stackTraceString()}")
+                            throw failure
                         }
                     }
                 }
@@ -209,10 +212,14 @@ internal class RemoteDisplayStreamer(
                 val x = fields[1].toInt()
                 val y = fields[2].toInt()
                 require(x in 0 until width && y in 0 until height)
+                if (fields[0] == "C") {
+                    injector.releaseButtons()
+                    return
+                }
                 val action = when (fields[0]) {
                     "D" -> MediaMotion.ACTION_DOWN
                     "M" -> MediaMotion.ACTION_MOVE
-                    "U", "C" -> MediaMotion.ACTION_UP
+                    "U" -> MediaMotion.ACTION_UP
                     "H" -> MediaMotion.ACTION_HOVER_MOVE
                     else -> MediaMotion.ACTION_DOWN
                 }

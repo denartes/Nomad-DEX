@@ -181,7 +181,9 @@ class ViewerActivity : Activity(), SurfaceHolder.Callback {
                 if (!inputWriter.attach(socket)) return
                 AdbDiagnostics.record(applicationContext, "Input service READY for display=$displayId")
                 retryDelayMs = 500L
-                sendInput("H ${width / 2} ${height / 2}")
+                runOnUiThread {
+                    if (!inputStopped.get()) sendInput("H ${trackpad.cursorX.toInt()} ${trackpad.cursorY.toInt()}")
+                }
                 heartbeat = inputScheduler.scheduleAtFixedRate({
                     if (!inputStopped.get()) sendInput(PING)
                 }, 1, 1, TimeUnit.SECONDS)
@@ -205,6 +207,9 @@ class ViewerActivity : Activity(), SurfaceHolder.Callback {
                     )
                     socket?.let(inputWriter::detach)
                     runCatching { socket?.close() }
+                    runOnUiThread {
+                        if (::cursor.isInitialized) cursor.resetAfterDisconnect()
+                    }
                     try {
                         Thread.sleep(retryDelayMs)
                     } catch (_: InterruptedException) {
@@ -230,6 +235,15 @@ class ViewerActivity : Activity(), SurfaceHolder.Callback {
     }
 
     private inner class CursorView : View(this@ViewerActivity) {
+        private val dragHold = Runnable {
+            dispatchPointerActions(trackpad.onHold(android.os.SystemClock.uptimeMillis()))
+        }
+        fun resetAfterDisconnect() {
+            removeCallbacks(dragHold)
+            trackpad.cancel()
+            physicalButtons.clear()
+            ignoreTouchUntilUp = true
+        }
         private val paint = Paint(Paint.ANTI_ALIAS_FLAG).apply {
             color = Color.WHITE
             style = Paint.Style.FILL
@@ -272,13 +286,18 @@ class ViewerActivity : Activity(), SurfaceHolder.Callback {
 
         override fun onTouchEvent(event: MotionEvent): Boolean {
             if (event.isFromSource(InputDevice.SOURCE_MOUSE)) return handlePhysicalMouse(event)
-            if (ignoreTouchUntilUp && event.actionMasked != MotionEvent.ACTION_UP) return true
+            if (ignoreTouchUntilUp && event.actionMasked != MotionEvent.ACTION_UP &&
+                event.actionMasked != MotionEvent.ACTION_CANCEL && event.actionMasked != MotionEvent.ACTION_DOWN
+            ) return true
             when (event.actionMasked) {
                 MotionEvent.ACTION_DOWN -> {
                     ignoreTouchUntilUp = false
                     trackpad.onDown(event.x, event.y, event.eventTime)
+                    removeCallbacks(dragHold)
+                    postDelayed(dragHold, trackpad.dragHoldDelayMs)
                 }
                 MotionEvent.ACTION_POINTER_DOWN -> if (event.pointerCount == 2) {
+                    removeCallbacks(dragHold)
                     val actions = trackpad.onSecondFingerDown(
                         (event.getY(0) + event.getY(1)) / 2f,
                         event.eventTime
@@ -302,6 +321,7 @@ class ViewerActivity : Activity(), SurfaceHolder.Callback {
                     ignoreTouchUntilUp = true
                 }
                 MotionEvent.ACTION_UP -> {
+                    removeCallbacks(dragHold)
                     if (!ignoreTouchUntilUp) {
                         val actions = trackpad.onUp(event.eventTime)
                         AdbDiagnostics.record(this@ViewerActivity,
@@ -312,6 +332,7 @@ class ViewerActivity : Activity(), SurfaceHolder.Callback {
                     ignoreTouchUntilUp = false
                 }
                 MotionEvent.ACTION_CANCEL -> {
+                    removeCallbacks(dragHold)
                     dispatchPointerActions(trackpad.cancel())
                     ignoreTouchUntilUp = false
                 }
@@ -350,7 +371,13 @@ class ViewerActivity : Activity(), SurfaceHolder.Callback {
                     val button = physicalButtonFor(event, pressed = false)
                     if (physicalButtons.remove(button)) dispatchPointerAction(trackpad.physicalButton(false, button))
                 }
-                MotionEvent.ACTION_MOVE -> sendInput("M $x $y")
+                MotionEvent.ACTION_CANCEL -> {
+                    physicalButtons.toList().forEach { button ->
+                        dispatchPointerAction(trackpad.physicalButton(false, button))
+                    }
+                    physicalButtons.clear()
+                }
+                MotionEvent.ACTION_MOVE -> sendInput("${if (physicalButtons.isEmpty()) "H" else "M"} $x $y")
             }
             invalidate()
             return true
@@ -377,6 +404,7 @@ class ViewerActivity : Activity(), SurfaceHolder.Callback {
 
     private fun dispatchPointerAction(action: PointerAction) {
         val command = when (action.type) {
+            PointerAction.Type.HOVER -> "H ${action.x} ${action.y}"
             PointerAction.Type.MOVE -> "M ${action.x} ${action.y}"
             PointerAction.Type.DOWN -> if (action.button == MouseButton.SECONDARY) {
                 "B ${action.x} ${action.y} 2 1"
