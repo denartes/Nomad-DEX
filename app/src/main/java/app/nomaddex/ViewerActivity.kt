@@ -61,6 +61,7 @@ class ViewerActivity : Activity(), SurfaceHolder.Callback {
     private lateinit var trackpad: TrackpadController
     private lateinit var trackpadGestureDetector: GestureDetector
     private var ignoreTouchUntilUp = false
+    private var doubleTapCandidate = false
     private var physicalButtons = mutableSetOf<MouseButton>()
 
     override fun onCreate(savedInstanceState: Bundle?) {
@@ -106,20 +107,33 @@ class ViewerActivity : Activity(), SurfaceHolder.Callback {
             }
 
             override fun onDoubleTap(event: MotionEvent): Boolean {
-                val actions = trackpad.beginPrimaryDrag()
+                doubleTapCandidate = true
                 AdbDiagnostics.record(
                     this@ViewerActivity,
-                    "Android GestureDetector recognized double-tap drag actions=${actions.map { "${it.type}:${it.button}" }}"
+                    "Android GestureDetector recognized double-tap candidate"
                 )
-                dispatchPointerActions(actions)
+                return true
+            }
+
+            override fun onDoubleTapEvent(event: MotionEvent): Boolean {
+                if (doubleTapCandidate && event.actionMasked == MotionEvent.ACTION_UP) {
+                    doubleTapCandidate = false
+                    val actions = trackpad.doubleClick()
+                    AdbDiagnostics.record(
+                        this@ViewerActivity,
+                        "Android GestureDetector completed double-tap actions=${actions.map { "${it.type}:${it.button}" }}"
+                    )
+                    dispatchPointerActions(actions)
+                }
                 return true
             }
 
             override fun onLongPress(event: MotionEvent) {
-                val actions = trackpad.beginSecondaryHold()
+                doubleTapCandidate = false
+                val actions = trackpad.beginPrimaryHold()
                 AdbDiagnostics.record(
                     this@ViewerActivity,
-                    "Android GestureDetector recognized long-press actions=${actions.map { "${it.type}:${it.button}" }}"
+                    "Android GestureDetector recognized primary-button hold actions=${actions.map { "${it.type}:${it.button}" }}"
                 )
                 dispatchPointerActions(actions)
             }
@@ -328,6 +342,7 @@ class ViewerActivity : Activity(), SurfaceHolder.Callback {
                 event.actionMasked != MotionEvent.ACTION_CANCEL && event.actionMasked != MotionEvent.ACTION_DOWN
             ) return true
             if (event.actionMasked == MotionEvent.ACTION_DOWN) {
+                doubleTapCandidate = false
                 trackpad.onDown(event.x, event.y, event.eventTime)
             }
             trackpadGestureDetector.onTouchEvent(event)
@@ -336,6 +351,7 @@ class ViewerActivity : Activity(), SurfaceHolder.Callback {
                     ignoreTouchUntilUp = false
                 }
                 MotionEvent.ACTION_POINTER_DOWN -> if (event.pointerCount == 2) {
+                    doubleTapCandidate = false
                     val actions = trackpad.onSecondFingerDown(
                         (event.getY(0) + event.getY(1)) / 2f,
                         event.eventTime
@@ -369,6 +385,7 @@ class ViewerActivity : Activity(), SurfaceHolder.Callback {
                     ignoreTouchUntilUp = false
                 }
                 MotionEvent.ACTION_CANCEL -> {
+                    doubleTapCandidate = false
                     dispatchPointerActions(trackpad.cancel())
                     ignoreTouchUntilUp = false
                 }

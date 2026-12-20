@@ -6,7 +6,7 @@ import org.junit.Test
 
 class MouseClickSequenceTest {
     @Test
-    fun trackpadMovementAndExplicitDragProduceExpectedMouseStates() {
+    fun trackpadMovementAndLongPressProduceExpectedMouseStates() {
         val trackpad = TrackpadController(1920, 1080)
         val sequence = MouseClickSequence()
         fun events(actions: List<PointerAction>): List<MouseClickEvent> = actions.flatMap {
@@ -26,7 +26,7 @@ class MouseClickSequenceTest {
         trackpad.onDown(0f, 0f, 700)
         assertTrue(trackpad.onUp(750).isEmpty())
         trackpad.onDown(0f, 0f, 800)
-        val drag = events(trackpad.beginPrimaryDrag()) +
+        val drag = events(trackpad.beginPrimaryHold()) +
             events(trackpad.onMove(20f, 0f, 1200, 1920f, 1080f)) +
             events(trackpad.onUp(1250))
         assertEquals(listOf(0, 11, 2, 12, 1), drag.map { it.action })
@@ -35,16 +35,33 @@ class MouseClickSequenceTest {
     }
 
     @Test
-    fun stationaryLongPressProducesSecondaryMouseDownAndUpSequence() {
+    fun stationaryLongPressProducesPrimaryMouseDownAndUpSequence() {
         val trackpad = TrackpadController(1920, 1080)
         val sequence = MouseClickSequence()
         trackpad.onDown(0f, 0f, 0)
-        val actions = trackpad.beginSecondaryHold() + trackpad.onUp(400)
+        val actions = trackpad.beginPrimaryHold() + trackpad.onUp(400)
         val events = actions.flatMap {
             sequence.transition(it.type == PointerAction.Type.DOWN, it.button!!, it.x, it.y, 2)
         }
         assertEquals(listOf(0, 11, 12, 1), events.map { it.action })
-        assertEquals(listOf(2, 2, 0, 0), events.map { it.buttonState })
+        assertEquals(listOf(1, 1, 0, 0), events.map { it.buttonState })
+        assertEquals(0, sequence.buttonState)
+    }
+
+    @Test
+    fun doubleTapProducesExactlyTwoCompletePrimaryClicks() {
+        val trackpad = TrackpadController(1920, 1080)
+        val sequence = MouseClickSequence()
+        trackpad.onDown(0f, 0f, 0)
+        trackpad.onUp(100)
+        trackpad.onDown(0f, 0f, 150)
+        val actions = trackpad.doubleClick() + trackpad.onUp(200) + trackpad.confirmSingleTap()
+        val events = actions.flatMap {
+            sequence.transition(it.type == PointerAction.Type.DOWN, it.button!!, it.x, it.y, 2)
+        }
+
+        assertEquals(listOf(0, 11, 12, 1, 0, 11, 12, 1), events.map { it.action })
+        assertEquals(listOf(1, 1, 0, 0, 1, 1, 0, 0), events.map { it.buttonState })
         assertEquals(0, sequence.buttonState)
     }
 
