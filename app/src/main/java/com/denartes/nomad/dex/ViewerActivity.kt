@@ -215,6 +215,7 @@ class ViewerActivity : Activity(), SurfaceHolder.Callback {
     override fun onWindowFocusChanged(hasFocus: Boolean) {
         super.onWindowFocusChanged(hasFocus)
         if (hasFocus) hideSystemBars()
+        AdbDiagnostics.record(this, "Viewer window focus=$hasFocus uptime=${android.os.SystemClock.uptimeMillis()}")
     }
 
     override fun surfaceCreated(holder: SurfaceHolder) {
@@ -325,11 +326,6 @@ class ViewerActivity : Activity(), SurfaceHolder.Callback {
 
     private fun sendInput(command: String) {
         inputWriter.send(command)
-    }
-
-    override fun onWindowFocusChanged(hasFocus: Boolean) {
-        super.onWindowFocusChanged(hasFocus)
-        AdbDiagnostics.record(this, "Viewer window focus=$hasFocus uptime=${android.os.SystemClock.uptimeMillis()}")
     }
 
     private fun logGesture(name: String, event: MotionEvent) {
