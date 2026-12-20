@@ -94,11 +94,20 @@ internal class RemoteDisplayStreamer(
                     )
                 ) return
                 socket.soTimeout = 0
-                val injector = PrivilegedInputInjector(displayId)
+                val diagnostics = DataOutputStream(socket.getOutputStream())
+                fun report(message: String) {
+                    System.err.println(message)
+                    diagnostics.write(
+                        ("INPUT: " + message.replace('\n', ' ').replace('\r', ' ').take(1024) + "\n")
+                            .toByteArray(Charsets.UTF_8)
+                    )
+                    diagnostics.flush()
+                }
+                val injector = PrivilegedInputInjector(displayId, ::report)
                 while (!stopped.get()) {
                     val line = readBoundedLine(reader, 128) ?: return
                     runCatching { dispatchInput(injector, line) }
-                        .onFailure { System.err.println("NomadDEX input event rejected: ${it.message}") }
+                        .onFailure { report("Input rejected: ${it.cause?.message ?: it.message}") }
                 }
                 inputSocket = null
             }

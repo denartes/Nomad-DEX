@@ -143,6 +143,11 @@ class ViewerActivity : Activity(), SurfaceHolder.Callback {
             }
             inputSocket = socket
             sendInput("H ${width / 2} ${height / 2}")
+            socket.getInputStream().bufferedReader(Charsets.UTF_8).useLines { lines ->
+                lines.forEach { message ->
+                    AdbDiagnostics.record(applicationContext, message.take(1100))
+                }
+            }
         } catch (_: Exception) {
             runOnUiThread {
                 android.widget.Toast.makeText(this, "Desktop input connection failed.", android.widget.Toast.LENGTH_LONG).show()
@@ -153,10 +158,16 @@ class ViewerActivity : Activity(), SurfaceHolder.Callback {
     private fun sendInput(command: String) {
         synchronized(inputLock) {
             runCatching {
-                val output = inputSocket?.getOutputStream() ?: return
+                val output = inputSocket?.getOutputStream()
+                if (output == null) {
+                    if (command.startsWith("D ") || command.startsWith("U ") || command.startsWith("B ")) {
+                        AdbDiagnostics.record(this, "Mouse button not sent: input connection unavailable; $command")
+                    }
+                    return
+                }
                 output.write((command + "\n").toByteArray(Charsets.US_ASCII))
                 output.flush()
-            }
+            }.onFailure { AdbDiagnostics.record(this, "Input send failed: ${it.message}") }
         }
     }
 
@@ -230,12 +241,20 @@ class ViewerActivity : Activity(), SurfaceHolder.Callback {
                     )
                 }
                 MotionEvent.ACTION_POINTER_UP -> {
-                    dispatchPointerActions(trackpad.onUp(event.eventTime))
+                    val actions = trackpad.onUp(event.eventTime)
+                    AdbDiagnostics.record(this@ViewerActivity,
+                        "Trackpad multi-finger release recognized=${actions.map { it.type }} " +
+                            "cursor=${trackpad.cursorX},${trackpad.cursorY}")
+                    dispatchPointerActions(actions)
                     ignoreTouchUntilUp = true
                 }
                 MotionEvent.ACTION_UP -> {
                     if (!ignoreTouchUntilUp) {
-                        dispatchPointerActions(trackpad.onUp(event.eventTime))
+                        val actions = trackpad.onUp(event.eventTime)
+                        AdbDiagnostics.record(this@ViewerActivity,
+                            "Trackpad release recognized=${actions.map { it.type }} " +
+                                "cursor=${trackpad.cursorX},${trackpad.cursorY}")
+                        dispatchPointerActions(actions)
                     }
                     ignoreTouchUntilUp = false
                 }
@@ -272,8 +291,7 @@ class ViewerActivity : Activity(), SurfaceHolder.Callback {
             when (event.actionMasked) {
                 MotionEvent.ACTION_DOWN, MotionEvent.ACTION_BUTTON_PRESS -> {
                     val button = physicalButtonFor(event, pressed = true)
-                    physicalButtons += button
-                    dispatchPointerAction(trackpad.physicalButton(true, button))
+                    if (physicalButtons.add(button)) dispatchPointerAction(trackpad.physicalButton(true, button))
                 }
                 MotionEvent.ACTION_UP, MotionEvent.ACTION_BUTTON_RELEASE -> {
                     val button = physicalButtonFor(event, pressed = false)
@@ -291,6 +309,10 @@ class ViewerActivity : Activity(), SurfaceHolder.Callback {
             ) return MouseButton.SECONDARY
             if (event.actionButton == MotionEvent.BUTTON_PRIMARY ||
                 event.buttonState and MotionEvent.BUTTON_PRIMARY != 0 && pressed
+            ) return MouseButton.PRIMARY
+            if (!pressed && MouseButton.PRIMARY in physicalButtons &&
+                event.buttonState and MotionEvent.BUTTON_PRIMARY == 0 &&
+                event.buttonState and MotionEvent.BUTTON_SECONDARY != 0
             ) return MouseButton.PRIMARY
             return if (!pressed && MouseButton.SECONDARY in physicalButtons) {
                 MouseButton.SECONDARY
@@ -310,6 +332,10 @@ class ViewerActivity : Activity(), SurfaceHolder.Callback {
                 "B ${action.x} ${action.y} 2 0"
             } else "U ${action.x} ${action.y}"
             PointerAction.Type.SCROLL -> "S ${action.x} ${action.y} ${action.scroll.coerceIn(-30, 30)}"
+        }
+        if (action.type == PointerAction.Type.DOWN || action.type == PointerAction.Type.UP) {
+            AdbDiagnostics.record(this, "Mouse gesture ${action.type} button=${action.button} " +
+                "cursor=${action.x},${action.y} display=$displayId command=$command")
         }
         sendInput(command)
         if (::cursor.isInitialized) cursor.invalidate()

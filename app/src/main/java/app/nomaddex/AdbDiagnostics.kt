@@ -9,6 +9,7 @@ object AdbDiagnostics {
     private const val PREFERENCES = "adb_diagnostics"
     private const val MAX_EVENTS = 40
 
+    @Synchronized
     fun record(context: Context, message: String) {
         val preferences = context.applicationContext.getSharedPreferences(PREFERENCES, Context.MODE_PRIVATE)
         val index = preferences.getInt("next", 0)

@@ -36,6 +36,12 @@ Touch input acts as a relative trackpad: the persistent cursor starts centered, 
 
 ## Physical-device checklist
 
+Troubleshooting's recent diagnostics include recognized mouse gestures, cursor coordinates,
+and shell-side button injection results (source, display ID, action, action button,
+button state, and Android acceptance). A successful injection result is not proof that
+a DeX application handled the click; verify primary click, right-click, and dragging
+on Samsung hardware. Relative pointer movement is unchanged by the button-injection fix.
+
 - Fresh install, integrated Wireless debugging pairing, reconnection, and repeated Start/Stop.
 - Samsung Wireless DeX activation on Galaxy S25 / Android 15 / One UI 7.
 - Verify the receiver display is not selected and the actual desktop display is rendered.
