@@ -35,7 +35,9 @@ jobs:
         env:
           VERSION_CODE: ${{ github.run_number }}
           VERSION_NAME: "0.1.0-dev.${{ github.run_number }}"
-        run: gradle --no-daemon testDebugUnitTest assembleDebug
+        run: |
+          bash .github/tests/check-signing-certificate-test.sh
+          gradle --no-daemon testDebugUnitTest assembleDebug
 
       - name: Upload debug APK
         uses: actions/upload-artifact@v4
