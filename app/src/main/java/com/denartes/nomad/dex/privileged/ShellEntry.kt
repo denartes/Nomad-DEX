@@ -124,7 +124,9 @@ object ShellEntry {
                         val requested = requestedWidth > 0 && requestedHeight > 0
                         if (requested && (desktop.width != requestedWidth || desktop.height != requestedHeight)) {
                             originalResolution = desktop.width to desktop.height
-                            resizeDisplay(desktop.id, requestedWidth, requestedHeight)
+                            if (!resizeDisplay(desktop.id, requestedWidth, requestedHeight)) {
+                                restoreResolution()
+                            }
                         }
                         val current = displayManager.displays().singleOrNull { it.id == desktop.id }
                             ?: error("The DeX desktop display disappeared after resolution update.")
@@ -171,20 +173,22 @@ object ShellEntry {
             return "${display.id}|${display.width}|${display.height}"
         }
 
-        private fun resizeDisplay(id: Int, width: Int, height: Int) {
+        private fun resizeDisplay(id: Int, width: Int, height: Int): Boolean {
             val process = ProcessBuilder("wm", "size", "${width}x$height", "-d", id.toString())
                 .redirectErrorStream(true)
                 .start()
-            check(process.waitFor(5, java.util.concurrent.TimeUnit.SECONDS) && process.exitValue() == 0) {
-                "Android could not change the DeX display resolution."
+            if (!process.waitFor(5, java.util.concurrent.TimeUnit.SECONDS)) {
+                process.destroyForcibly()
+                return false
             }
+            if (process.exitValue() != 0) return false
             val deadline = System.currentTimeMillis() + 5_000
             while (System.currentTimeMillis() < deadline) {
                 val display = displayManager.displays().singleOrNull { it.id == id }
-                if (display?.width == width && display.height == height) return
+                if (display?.width == width && display.height == height) return true
                 Thread.sleep(100)
             }
-            error("The DeX display did not adopt the requested resolution.")
+            return false
         }
 
         private fun restoreResolution() {
