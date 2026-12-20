@@ -14,5 +14,5 @@ dependencyResolutionManagement {
     }
 }
 
-rootProject.name = "NomadDEX"
+rootProject.name = "Nomad DEX"
 include(":app")

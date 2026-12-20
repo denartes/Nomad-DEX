@@ -1,0 +1,1 @@
+-keep class com.denartes.nomad.dex.privileged.** { *; }
