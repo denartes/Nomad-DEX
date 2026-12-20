@@ -26,20 +26,21 @@ The app uses the Apache-2.0 WADB library for same-device wireless pairing, Andro
 
 WADB 1.0.2 loads the same named Keystore identity for pairing and TLS connection; pairing registers the public key from that identity's certificate. NomadDEX records a successful pairing exchange against the local public-key fingerprint only after WADB returns the device identity. A successful exchange does not guarantee that the device will continue to authorize the key: a later connection failure is reported separately. Samsung-specific TLS interoperability remains unverified without a physical-device retest.
 
-The app-process service starts the retained RTSP loopback session and dynamically identifies a non-primary desktop display. Across the app/shell process boundary, the renderer currently uses hardware H.264 encode/decode over an authenticated loopback socket and decodes directly to the fullscreen `SurfaceView`. No video data is sent off-device. The direct cross-process Surface IPC route remains unavailable through the ADB shell transport; this native codec pipeline is the on-device fallback.
+The app-process service starts the retained RTSP loopback session and dynamically identifies a non-primary desktop display. It requests a landscape DeX display resolution matching the phone's physical pixel dimensions, then restores the previous dimensions when DeX stops. Across the app/shell process boundary, the renderer uses hardware H.264 encode/decode over authenticated loopback sockets and decodes directly to the fullscreen `SurfaceView`. Touch, mouse and keyboard events are sent through a separate token-authenticated local socket and injected only into the selected DeX display. No video or input data is sent off-device. Samsung firmware support for changing the DeX resolution and injecting input must be verified on physical hardware.
 
 The wireless receiver display named `ScrcpyDeX` and Android display 0 are excluded from desktop selection. The app accepts a desktop only when exactly one eligible non-primary display is found; it deliberately fails rather than guessing when discovery is ambiguous. It never silently mirrors display 0.
 
 Samsung's `SemWifiDisplayConfig`, `IDisplayManager`, and hidden display-mirroring APIs are undocumented and firmware-dependent. The code targets the Samsung Galaxy S25 / Android 15 scenario, but cannot claim compatibility until tested on physical hardware. Firmware may reject mirroring or the shell process may not be able to read the installed APK for `app_process` bootstrapping.
 
-Input injection, touch-to-desktop mapping, Quick Settings, display scaling and resolution management, a persistent foreground session, diagnostic export, and local audio routing are not implemented in this milestone. Audio packets offered during RTSP negotiation are drained and discarded; local audio routing is unverified. No physical-device tests have been run as part of this repository change.
+Touch input supports tap, drag, two-finger right-click and two-finger scrolling. The viewer draws a cursor for touch and physical mouse movement, and forwards physical keyboard input. Coordinate mapping accounts for the fitted video bounds and clamps events to the DeX display. Quick Settings, diagnostic export, and local audio routing are not implemented in this milestone. Audio packets offered during RTSP negotiation are drained and discarded; local audio routing is unverified. No physical-device tests have been run as part of this repository change.
 
 ## Physical-device checklist
 
 - Fresh install, integrated Wireless debugging pairing, reconnection, and repeated Start/Stop.
 - Samsung Wireless DeX activation on Galaxy S25 / Android 15 / One UI 7.
 - Verify the receiver display is not selected and the actual desktop display is rendered.
-- Hardware-accelerated local streaming, fullscreen/cutout behavior, orientation, and app switching.
+- Verify the DeX resolution matches the phone's landscape pixel ratio and is restored after Stop DeX.
+- Hardware-accelerated local streaming, fullscreen/cutout behavior, orientation, app switching, touch gestures, mouse, and keyboard input.
 - Verify behavior when the renderer, shell helper, or Wireless debugging connection is interrupted.
 - Separately test mouse, keyboard, touch, audio playback, and headset microphone before advertising those features.
 

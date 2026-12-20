@@ -32,8 +32,12 @@ object ShellEntry {
             val id = line.substringBefore(':').toLongOrNull() ?: continue
             val operation = line.substringAfter(':', "")
             try {
-                val result = when (operation) {
-                    "START" -> service.start()
+                val command = operation.split(':')
+                val result = when (command.first()) {
+                    "START" -> service.start(
+                        command.getOrNull(1)?.toIntOrNull() ?: 0,
+                        command.getOrNull(2)?.toIntOrNull() ?: 0
+                    )
                     "STOP" -> {
                         service.stop()
                         "stopped"
@@ -69,10 +73,11 @@ object ShellEntry {
         private val displayManager = SamsungDisplayManager()
         private val activator = LoopbackDexActivator(displayManager)
         private var desktopDisplayId = -1
+        private var originalResolution: Pair<Int, Int>? = null
         private var streamer: RemoteDisplayStreamer? = null
 
         @Synchronized
-        fun start(): String {
+        fun start(requestedWidth: Int, requestedHeight: Int): String {
             if (desktopDisplayId > 0) return desktopInfo(desktopDisplayId)
             val existingIds = displayManager.displays().map { it.id }.toSet()
             activator.activate()
@@ -92,12 +97,21 @@ object ShellEntry {
                     } else null
                     if (desktop != null) {
                         desktopDisplayId = desktop.id
-                        return "${desktop.id}|${desktop.width}|${desktop.height}"
+                        val requested = requestedWidth > 0 && requestedHeight > 0
+                        if (requested && (desktop.width != requestedWidth || desktop.height != requestedHeight)) {
+                            originalResolution = desktop.width to desktop.height
+                            resizeDisplay(desktop.id, requestedWidth, requestedHeight)
+                        }
+                        val current = displayManager.displays().singleOrNull { it.id == desktop.id }
+                            ?: error("The DeX desktop display disappeared after resolution update.")
+                        return "${current.id}|${current.width}|${current.height}"
                     }
                     Thread.sleep(250)
                 }
                 error("DeX activated, but no unique non-primary desktop display was identified.")
             } catch (failure: Throwable) {
+                restoreResolution()
+                desktopDisplayId = -1
                 activator.stop()
                 throw failure
             }
@@ -107,6 +121,7 @@ object ShellEntry {
         fun stop() {
             streamer?.stop()
             streamer = null
+            restoreResolution()
             desktopDisplayId = -1
             activator.stop()
         }
@@ -119,7 +134,7 @@ object ShellEntry {
                 ?: error("The active DeX desktop display disappeared.")
             val next = RemoteDisplayStreamer(displayManager, display.id, display.width, display.height)
             streamer = next
-            return "${next.port}|${next.token}|${display.width}|${display.height}"
+            return "${next.port}|${next.token}|${display.width}|${display.height}|${next.inputPort}"
         }
 
         fun list(): String = displayManager.displays().joinToString(";") {
@@ -130,6 +145,34 @@ object ShellEntry {
             val display = displayManager.displays().singleOrNull { it.id == id }
                 ?: error("The active DeX desktop display disappeared.")
             return "${display.id}|${display.width}|${display.height}"
+        }
+
+        private fun resizeDisplay(id: Int, width: Int, height: Int) {
+            val process = ProcessBuilder("wm", "size", "${width}x$height", "-d", id.toString())
+                .redirectErrorStream(true)
+                .start()
+            check(process.waitFor(5, java.util.concurrent.TimeUnit.SECONDS) && process.exitValue() == 0) {
+                "Android could not change the DeX display resolution."
+            }
+            val deadline = System.currentTimeMillis() + 5_000
+            while (System.currentTimeMillis() < deadline) {
+                val display = displayManager.displays().singleOrNull { it.id == id }
+                if (display?.width == width && display.height == height) return
+                Thread.sleep(100)
+            }
+            error("The DeX display did not adopt the requested resolution.")
+        }
+
+        private fun restoreResolution() {
+            val old = originalResolution ?: return
+            val id = desktopDisplayId
+            originalResolution = null
+            if (id > 0) runCatching {
+                ProcessBuilder("wm", "size", "${old.first}x${old.second}", "-d", id.toString())
+                    .redirectErrorStream(true)
+                    .start()
+                    .waitFor(5, java.util.concurrent.TimeUnit.SECONDS)
+            }
         }
     }
 }

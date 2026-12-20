@@ -245,8 +245,9 @@ class AdbPrivilegedConnection(
         }
     }
 
-    fun startSession(): Result<DesktopSession> = runCatching {
-        val response = request("START", 35)
+    fun startSession(width: Int, height: Int): Result<DesktopSession> = runCatching {
+        require(width > 0 && height > 0)
+        val response = request("START:$width:$height", 35)
         val values = response.split('|')
         check(values.size == 3) { "Invalid privileged service response." }
         DesktopSession(values[0].toInt(), values[1].toInt(), values[2].toInt())
@@ -260,8 +261,8 @@ class AdbPrivilegedConnection(
 
     fun startStream(): Result<StreamInfo> = runCatching {
         val values = request("STREAM", 15).split('|')
-        check(values.size == 4) { "Invalid display stream response." }
-        StreamInfo(values[0].toInt(), values[1], values[2].toInt(), values[3].toInt())
+        check(values.size == 5) { "Invalid display stream response." }
+        StreamInfo(values[0].toInt(), values[1], values[2].toInt(), values[3].toInt(), values[4].toInt())
     }
 
     private fun readManualPort(key: String): Int? =
@@ -391,7 +392,7 @@ class AdbPrivilegedConnection(
     }
 
     data class DesktopSession(val displayId: Int, val width: Int, val height: Int)
-    data class StreamInfo(val port: Int, val token: String, val width: Int, val height: Int)
+    data class StreamInfo(val port: Int, val token: String, val width: Int, val height: Int, val inputPort: Int)
 
     companion object {
         private const val IDENTITY = "nomaddex"

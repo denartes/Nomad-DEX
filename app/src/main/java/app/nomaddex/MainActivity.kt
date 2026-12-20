@@ -347,7 +347,11 @@ class MainActivity : Activity() {
     private fun startPrivilegedSession() {
         transition(StartupEvent.SERVICE_STARTING)
         worker.execute {
-            val desktop = connection.startSession()
+            val metrics = android.util.DisplayMetrics()
+            @Suppress("DEPRECATION")
+            windowManager.defaultDisplay.getRealMetrics(metrics)
+            val target = DesktopResolution.matchingLandscape(metrics.widthPixels, metrics.heightPixels)
+            val desktop = connection.startSession(target.width, target.height)
             runOnUiThread {
                 desktop.onFailure {
                     fail("DeX activation failed: ${it.message}. Check Samsung DeX is available and retry.")
@@ -378,6 +382,7 @@ class MainActivity : Activity() {
                             .putExtra(EXTRA_DISPLAY_HEIGHT, remote.height)
                             .putExtra(EXTRA_STREAM_PORT, remote.port)
                             .putExtra(EXTRA_STREAM_TOKEN, remote.token)
+                            .putExtra(EXTRA_STREAM_INPUT_PORT, remote.inputPort)
                     )
                 }
             }
@@ -617,6 +622,7 @@ class MainActivity : Activity() {
         const val EXTRA_DISPLAY_HEIGHT = "app.nomaddex.DISPLAY_HEIGHT"
         const val EXTRA_STREAM_PORT = "app.nomaddex.STREAM_PORT"
         const val EXTRA_STREAM_TOKEN = "app.nomaddex.STREAM_TOKEN"
+        const val EXTRA_STREAM_INPUT_PORT = "app.nomaddex.STREAM_INPUT_PORT"
         private const val LOCAL_NETWORK_PERMISSION = "android.permission.ACCESS_LOCAL_NETWORK"
         private const val LOCAL_NETWORK_REQUEST = 201
         private const val NOTIFICATION_REQUEST = 202

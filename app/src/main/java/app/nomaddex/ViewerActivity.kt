@@ -2,10 +2,16 @@ package app.nomaddex
 
 import android.app.Activity
 import android.graphics.Color
+import android.graphics.Canvas
+import android.graphics.Paint
+import android.graphics.Path
 import android.media.MediaCodec
 import android.media.MediaFormat
 import android.os.Bundle
 import android.view.Gravity
+import android.view.InputDevice
+import android.view.KeyEvent
+import android.view.MotionEvent
 import android.view.Surface
 import android.view.SurfaceHolder
 import android.view.SurfaceView
@@ -25,10 +31,18 @@ class ViewerActivity : Activity(), SurfaceHolder.Callback {
     private var width = 0
     private var height = 0
     private var port = 0
+    private var inputPort = 0
     private var token = ""
     private var streamThread: Thread? = null
     private var streamSocket: Socket? = null
     private val stopped = AtomicBoolean(false)
+    private var inputSocket: Socket? = null
+    private val inputLock = Any()
+    private lateinit var cursor: CursorView
+    private var twoFingerGesture = false
+    private var twoFingerScrolled = false
+    private var rightClickPointer = false
+    private var lastGestureY = 0f
 
     override fun onCreate(savedInstanceState: Bundle?) {
         super.onCreate(savedInstanceState)
@@ -36,8 +50,11 @@ class ViewerActivity : Activity(), SurfaceHolder.Callback {
         width = intent.getIntExtra(MainActivity.EXTRA_DISPLAY_WIDTH, 0)
         height = intent.getIntExtra(MainActivity.EXTRA_DISPLAY_HEIGHT, 0)
         port = intent.getIntExtra(MainActivity.EXTRA_STREAM_PORT, 0)
+        inputPort = intent.getIntExtra(MainActivity.EXTRA_STREAM_INPUT_PORT, 0)
         token = intent.getStringExtra(MainActivity.EXTRA_STREAM_TOKEN).orEmpty()
-        if (displayId <= 0 || width <= 0 || height <= 0 || port !in 1..65535 || token.isBlank()) {
+        if (displayId <= 0 || width <= 0 || height <= 0 || port !in 1..65535 ||
+            inputPort !in 1..65535 || token.isBlank()
+        ) {
             finish()
             return
         }
@@ -51,15 +68,20 @@ class ViewerActivity : Activity(), SurfaceHolder.Callback {
             setBackgroundColor(Color.BLACK)
             addView(video)
         }
+        cursor = CursorView()
+        root.addView(cursor, FrameLayout.LayoutParams(
+            FrameLayout.LayoutParams.MATCH_PARENT,
+            FrameLayout.LayoutParams.MATCH_PARENT
+        ))
         setContentView(root)
-        root.post {
-            val scale = minOf(root.width.toFloat() / width, root.height.toFloat() / height)
+        root.addOnLayoutChangeListener { view, _, _, _, _, _, _, _, _ ->
+            if (view.width <= 0 || view.height <= 0) return@addOnLayoutChangeListener
+            val scale = minOf(view.width.toFloat() / width, view.height.toFloat() / height)
             video.layoutParams = FrameLayout.LayoutParams(
-                (width * scale).toInt(),
-                (height * scale).toInt(),
-                Gravity.CENTER
+                (width * scale).toInt(), (height * scale).toInt(), Gravity.CENTER
             )
         }
+        Thread(::connectInput, "NomadDEX-input-client").apply { isDaemon = true; start() }
         hideSystemBars()
     }
 
@@ -89,8 +111,160 @@ class ViewerActivity : Activity(), SurfaceHolder.Callback {
 
     override fun onDestroy() {
         stopStream()
+        runCatching { inputSocket?.close() }
         window.clearFlags(WindowManager.LayoutParams.FLAG_KEEP_SCREEN_ON)
         super.onDestroy()
+    }
+
+    override fun dispatchKeyEvent(event: KeyEvent): Boolean {
+        if (event.keyCode != KeyEvent.KEYCODE_BACK &&
+            event.isFromSource(InputDevice.SOURCE_KEYBOARD) &&
+            event.action in KeyEvent.ACTION_DOWN..KeyEvent.ACTION_UP
+        ) {
+            sendInput("K ${event.keyCode} ${if (event.action == KeyEvent.ACTION_DOWN) 0 else 1}")
+            return true
+        }
+        return super.dispatchKeyEvent(event)
+    }
+
+    private fun connectInput() {
+        try {
+            val socket = Socket(InetAddress.getByAddress(byteArrayOf(127, 0, 0, 1)), inputPort)
+            socket.tcpNoDelay = true
+            socket.getOutputStream().apply {
+                write((token + "\n").toByteArray(Charsets.US_ASCII))
+                flush()
+            }
+            inputSocket = socket
+        } catch (_: Exception) {
+            runOnUiThread {
+                android.widget.Toast.makeText(this, "Desktop input connection failed.", android.widget.Toast.LENGTH_LONG).show()
+            }
+        }
+    }
+
+    private fun sendInput(command: String) {
+        synchronized(inputLock) {
+            runCatching {
+                val output = inputSocket?.getOutputStream() ?: return
+                output.write((command + "\n").toByteArray(Charsets.US_ASCII))
+                output.flush()
+            }
+        }
+    }
+
+    private fun mapToDesktop(x: Float, y: Float, viewWidth: Float, viewHeight: Float): Pair<Int, Int> {
+        val point = DesktopViewport(width, height, viewWidth, viewHeight).map(x, y)
+        return point.x to point.y
+    }
+
+    private inner class CursorView : View(this@ViewerActivity) {
+        private val paint = Paint(Paint.ANTI_ALIAS_FLAG).apply {
+            color = Color.WHITE
+            style = Paint.Style.FILL
+            setShadowLayer(5f, 1f, 1f, Color.BLACK)
+        }
+        private var cursorX = 0f
+        private var cursorY = 0f
+        private var visible = false
+
+        init {
+            setLayerType(LAYER_TYPE_SOFTWARE, null)
+            isFocusable = true
+            isFocusableInTouchMode = true
+        }
+
+        override fun onDraw(canvas: Canvas) {
+            super.onDraw(canvas)
+            if (!visible) return
+            canvas.drawCircle(cursorX, cursorY, 8f, paint)
+            val arrow = Path().apply {
+                moveTo(cursorX, cursorY)
+                lineTo(cursorX + 4f, cursorY + 22f)
+                lineTo(cursorX + 9f, cursorY + 15f)
+                lineTo(cursorX + 16f, cursorY + 19f)
+                lineTo(cursorX + 18f, cursorY + 16f)
+                lineTo(cursorX + 11f, cursorY + 12f)
+                lineTo(cursorX + 17f, cursorY + 7f)
+                close()
+            }
+            canvas.drawPath(arrow, paint)
+        }
+
+        override fun onHoverEvent(event: MotionEvent): Boolean {
+            cursorX = event.x
+            cursorY = event.y
+            visible = true
+            invalidate()
+            val (x, y) = mapToDesktop(event.x, event.y, width.toFloat(), height.toFloat())
+            sendInput("H $x $y")
+            return true
+        }
+
+        override fun onTouchEvent(event: MotionEvent): Boolean {
+            cursorX = event.x
+            cursorY = event.y
+            visible = true
+            invalidate()
+            val (x, y) = mapToDesktop(event.x, event.y, width.toFloat(), height.toFloat())
+            when (event.actionMasked) {
+                MotionEvent.ACTION_DOWN -> {
+                    if (event.isFromSource(InputDevice.SOURCE_MOUSE) &&
+                        event.buttonState and MotionEvent.BUTTON_SECONDARY != 0
+                    ) {
+                        rightClickPointer = true
+                        sendInput("R $x $y")
+                    } else {
+                        rightClickPointer = false
+                        sendInput("D $x $y ${if (event.isFromSource(InputDevice.SOURCE_MOUSE)) 1 else 0}")
+                    }
+                }
+                MotionEvent.ACTION_POINTER_DOWN -> if (event.pointerCount == 2) {
+                    twoFingerGesture = true
+                    twoFingerScrolled = false
+                    lastGestureY = (event.getY(0) + event.getY(1)) / 2f
+                    sendInput("C $x $y")
+                }
+                MotionEvent.ACTION_MOVE -> if (twoFingerGesture && event.pointerCount >= 2) {
+                    val centerY = (event.getY(0) + event.getY(1)) / 2f
+                    val delta = centerY - lastGestureY
+                    if (kotlin.math.abs(delta) >= 8f) {
+                        sendInput("S $x $y ${if (delta < 0) 1 else -1}")
+                        twoFingerScrolled = true
+                        lastGestureY = centerY
+                    }
+                } else {
+                    sendInput("M $x $y ${if (event.isFromSource(InputDevice.SOURCE_MOUSE)) 1 else 0}")
+                }
+                MotionEvent.ACTION_POINTER_UP -> if (twoFingerGesture) {
+                    if (!twoFingerScrolled) sendInput("R $x $y")
+                }
+                MotionEvent.ACTION_UP -> {
+                    if (!twoFingerGesture && !rightClickPointer) {
+                        sendInput("U $x $y ${if (event.isFromSource(InputDevice.SOURCE_MOUSE)) 1 else 0}")
+                    }
+                    twoFingerGesture = false
+                    twoFingerScrolled = false
+                    rightClickPointer = false
+                }
+                MotionEvent.ACTION_CANCEL -> {
+                    sendInput("C $x $y")
+                    twoFingerGesture = false
+                    twoFingerScrolled = false
+                }
+            }
+            return true
+        }
+
+        override fun onGenericMotionEvent(event: MotionEvent): Boolean {
+            if (event.action == MotionEvent.ACTION_SCROLL) {
+                val (x, y) = mapToDesktop(event.x, event.y, width.toFloat(), height.toFloat())
+                val amount = -event.getAxisValue(MotionEvent.AXIS_VSCROLL).toInt()
+                if (amount != 0) sendInput("S $x $y ${amount.coerceIn(-10, 10)}")
+                return true
+            }
+            return super.onGenericMotionEvent(event)
+        }
     }
 
     private fun decodeStream(surface: Surface) {

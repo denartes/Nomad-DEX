@@ -11,6 +11,7 @@ import java.io.InputStreamReader
 import java.net.InetAddress
 import java.net.ServerSocket
 import java.net.Socket
+import java.net.SocketException
 import java.security.MessageDigest
 import java.security.SecureRandom
 import java.util.concurrent.atomic.AtomicBoolean
@@ -27,9 +28,12 @@ internal class RemoteDisplayStreamer(
     private val height: Int
 ) {
     val server = ServerSocket(0, 1, InetAddress.getByName("127.0.0.1"))
+    private val controlServer = ServerSocket(0, 1, InetAddress.getByName("127.0.0.1"))
     val token = ByteArray(32).also(SecureRandom()::nextBytes).joinToString("") { "%02x".format(it) }
     val port: Int get() = server.localPort
+    val inputPort: Int get() = controlServer.localPort
     private val stopped = AtomicBoolean(false)
+    @Volatile private var inputSocket: Socket? = null
     private val codec: MediaCodec
     private var inputSurface: Surface? = null
     private var mirror: VirtualDisplay? = null
@@ -52,9 +56,14 @@ internal class RemoteDisplayStreamer(
             runCatching { inputSurface?.release() }
             runCatching { codec.release() }
             server.close()
+            controlServer.close()
             throw failure
         }
         Thread(::stream, "NomadDEX-display-stream").apply {
+            isDaemon = true
+            start()
+        }
+        Thread(::receiveInput, "NomadDEX-input").apply {
             isDaemon = true
             start()
         }
@@ -63,11 +72,109 @@ internal class RemoteDisplayStreamer(
     fun stop() {
         if (!stopped.compareAndSet(false, true)) return
         runCatching { server.close() }
+        runCatching { controlServer.close() }
+        runCatching { inputSocket?.close() }
         runCatching { mirror?.release() }
         mirror = null
         runCatching { inputSurface?.release() }
         runCatching { codec.stop() }
         runCatching { codec.release() }
+    }
+
+    private fun receiveInput() {
+        try {
+            controlServer.accept().use { socket ->
+                inputSocket = socket
+                socket.soTimeout = 5_000
+                val reader = BufferedReader(InputStreamReader(socket.getInputStream(), Charsets.US_ASCII))
+                val suppliedToken = readBoundedLine(reader, 64)
+                if (!MessageDigest.isEqual(
+                        token.toByteArray(Charsets.US_ASCII),
+                        suppliedToken?.toByteArray(Charsets.US_ASCII) ?: byteArrayOf()
+                    )
+                ) return
+                socket.soTimeout = 0
+                val injector = PrivilegedInputInjector(displayId)
+                while (!stopped.get()) {
+                    val line = readBoundedLine(reader, 128) ?: return
+                    runCatching { dispatchInput(injector, line) }
+                        .onFailure { System.err.println("NomadDEX input event rejected: ${it.message}") }
+                }
+                inputSocket = null
+            }
+        } catch (_: SocketException) {
+            if (!stopped.get()) System.err.println("NomadDEX input connection ended.")
+        } catch (failure: Exception) {
+            if (!stopped.get()) System.err.println("NomadDEX input receiver failed: ${failure.message}")
+        }
+    }
+
+    private fun readBoundedLine(reader: BufferedReader, maxLength: Int): String? {
+        val line = StringBuilder()
+        while (true) {
+            when (val character = reader.read()) {
+                -1 -> return line.takeIf { it.isNotEmpty() }?.toString()
+                '\n'.code -> return line.toString()
+                '\r'.code -> Unit
+                else -> {
+                    require(line.length < maxLength) { "Input message exceeded its size limit." }
+                    line.append(character.toChar())
+                }
+            }
+        }
+    }
+
+    private fun dispatchInput(injector: PrivilegedInputInjector, line: String) {
+        val fields = line.split(' ')
+        when (fields.firstOrNull()) {
+            "D", "M", "U", "C", "R", "H" -> {
+                require(fields.size in 3..4)
+                val x = fields[1].toInt()
+                val y = fields[2].toInt()
+                val mouseFlag = fields.getOrNull(3)
+                require(mouseFlag == null || mouseFlag == "0" || mouseFlag == "1")
+                val mouse = mouseFlag == "1"
+                require(x in 0 until width && y in 0 until height)
+                val action = when (fields[0]) {
+                    "D" -> MediaMotion.ACTION_DOWN
+                    "M" -> MediaMotion.ACTION_MOVE
+                    "U" -> MediaMotion.ACTION_UP
+                    "C" -> MediaMotion.ACTION_CANCEL
+                    "H" -> MediaMotion.ACTION_HOVER_MOVE
+                    else -> MediaMotion.ACTION_DOWN
+                }
+                if (fields[0] == "R") {
+                    injector.pointer(action, x, y, secondary = true)
+                    injector.pointer(MediaMotion.ACTION_UP, x, y, secondary = true)
+                } else {
+                    injector.pointer(action, x, y, mouse = mouse || fields[0] == "H")
+                }
+            }
+            "K" -> {
+                require(fields.size == 3)
+                val keyCode = fields[1].toInt()
+                val action = fields[2].toInt()
+                require(action == 0 || action == 1)
+                injector.key(keyCode, action)
+            }
+            "S" -> {
+                require(fields.size == 4)
+                val x = fields[1].toInt()
+                val y = fields[2].toInt()
+                val amount = fields[3].toInt()
+                require(x in 0 until width && y in 0 until height && amount in -10..10 && amount != 0)
+                injector.scroll(x, y, amount.toFloat())
+            }
+            else -> error("Unsupported input event.")
+        }
+    }
+
+    private object MediaMotion {
+        const val ACTION_DOWN = 0
+        const val ACTION_UP = 1
+        const val ACTION_MOVE = 2
+        const val ACTION_CANCEL = 3
+        const val ACTION_HOVER_MOVE = 7
     }
 
     private fun stream() {
