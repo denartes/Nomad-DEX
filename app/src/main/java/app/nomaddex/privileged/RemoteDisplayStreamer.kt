@@ -103,18 +103,27 @@ internal class RemoteDisplayStreamer(
                     )
                     diagnostics.flush()
                 }
-                val injector = PrivilegedInputInjector(displayId, ::report)
-                while (!stopped.get()) {
-                    val line = readBoundedLine(reader, 128) ?: return
-                    runCatching { dispatchInput(injector, line) }
-                        .onFailure { report("Input rejected: ${it.cause?.message ?: it.message}") }
+                try {
+                    val injector = PrivilegedInputInjector(displayId, ::report)
+                    report("Input service ready for display=$displayId")
+                    while (!stopped.get()) {
+                        val line = readBoundedLine(reader, 128) ?: return
+                        runCatching { dispatchInput(injector, line) }
+                            .onFailure { report("Input rejected: ${it.cause?.message ?: it.message}") }
+                    }
+                } catch (failure: Exception) {
+                    runCatching {
+                        report("Input service stopped: ${failure.cause?.message ?: failure.message}")
+                    }
+                    throw failure
                 }
-                inputSocket = null
             }
         } catch (_: SocketException) {
             if (!stopped.get()) System.err.println("NomadDEX input connection ended.")
         } catch (failure: Exception) {
             if (!stopped.get()) System.err.println("NomadDEX input receiver failed: ${failure.message}")
+        } finally {
+            inputSocket = null
         }
     }
 

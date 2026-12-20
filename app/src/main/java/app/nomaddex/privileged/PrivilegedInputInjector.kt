@@ -18,9 +18,9 @@ internal class PrivilegedInputInjector(
     private val clicks = MouseClickSequence()
 
     init {
-        val type = Class.forName("android.hardware.input.InputManager")
+        val type = Class.forName("android.hardware.input.InputManagerGlobal")
         inputManager = type.getDeclaredMethod("getInstance").apply { isAccessible = true }.invoke(null)
-            ?: error("Android input manager is unavailable.")
+            ?: error("Android global input manager is unavailable.")
         inject = type.getDeclaredMethod(
             "injectInputEvent",
             Class.forName("android.view.InputEvent"),

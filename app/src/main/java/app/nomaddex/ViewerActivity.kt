@@ -143,12 +143,20 @@ class ViewerActivity : Activity(), SurfaceHolder.Callback {
             }
             inputSocket = socket
             sendInput("H ${width / 2} ${height / 2}")
-            socket.getInputStream().bufferedReader(Charsets.UTF_8).useLines { lines ->
-                lines.forEach { message ->
-                    AdbDiagnostics.record(applicationContext, message.take(1100))
+            try {
+                socket.getInputStream().bufferedReader(Charsets.UTF_8).useLines { lines ->
+                    lines.forEach { message ->
+                        AdbDiagnostics.record(applicationContext, message.take(1100))
+                    }
+                }
+            } finally {
+                synchronized(inputLock) {
+                    if (inputSocket === socket) inputSocket = null
+                    runCatching { socket.close() }
                 }
             }
         } catch (_: Exception) {
+            synchronized(inputLock) { inputSocket = null }
             runOnUiThread {
                 android.widget.Toast.makeText(this, "Desktop input connection failed.", android.widget.Toast.LENGTH_LONG).show()
             }
@@ -167,7 +175,12 @@ class ViewerActivity : Activity(), SurfaceHolder.Callback {
                 }
                 output.write((command + "\n").toByteArray(Charsets.US_ASCII))
                 output.flush()
-            }.onFailure { AdbDiagnostics.record(this, "Input send failed: ${it.message}") }
+            }.onFailure {
+                val failedSocket = inputSocket
+                inputSocket = null
+                runCatching { failedSocket?.close() }
+                AdbDiagnostics.record(this, "Input connection closed; stopped sending events: ${it.message}")
+            }
         }
     }
 
