@@ -15,4 +15,14 @@ class WindowFocusDiagnosticsTest {
         assertTrue(WindowFocusDiagnostics.relevant("  mTopFocusedDisplayId=2"))
         assertFalse(WindowFocusDiagnostics.relevant("    unrelated window information"))
     }
+
+    @Test
+    fun keepsSurfaceCompositionAndLayerStateFields() {
+        assertTrue(WindowFocusDiagnostics.relevantComposition("Display 2 name=\"DeX\""))
+        assertTrue(WindowFocusDiagnostics.relevantComposition("+ Layer 0x123 (taskbar preview)"))
+        assertTrue(WindowFocusDiagnostics.relevantComposition("visibleRegion (this=...)"))
+        assertTrue(WindowFocusDiagnostics.relevantComposition("compositionType=CLIENT"))
+        assertTrue(WindowFocusDiagnostics.relevantComposition("activeBuffer=1080x2400"))
+        assertFalse(WindowFocusDiagnostics.relevantComposition("unrelated SurfaceFlinger line"))
+    }
 }

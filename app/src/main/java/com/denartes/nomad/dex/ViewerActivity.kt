@@ -67,6 +67,8 @@ class ViewerActivity : Activity(), SurfaceHolder.Callback {
     private var doubleTapCandidate = false
     private var physicalButtons = mutableSetOf<MouseButton>()
     private var focusExperiment = false
+    private var compositionDiagnosticsEnabled = false
+    private var lastCompositionSnapshotAt = 0L
 
     override fun onCreate(savedInstanceState: Bundle?) {
         super.onCreate(savedInstanceState)
@@ -84,10 +86,15 @@ class ViewerActivity : Activity(), SurfaceHolder.Callback {
         }
         val pointerPreferences = getSharedPreferences(PointerSettings.PREFERENCES, MODE_PRIVATE)
         focusExperiment = pointerPreferences.getBoolean(PointerSettings.EXPERIMENT_NON_FOCUSABLE, false)
+        compositionDiagnosticsEnabled = pointerPreferences.getBoolean(
+            PointerSettings.EXPERIMENT_COMPOSITION_DIAGNOSTICS,
+            false
+        )
         if (focusExperiment) window.addFlags(WindowManager.LayoutParams.FLAG_NOT_FOCUSABLE)
         AdbDiagnostics.record(
             this,
-            "Viewer focus experiment=$focusExperiment viewerDisplay=${display?.displayId} dexDisplay=$displayId " +
+            "Viewer focus experiment=$focusExperiment compositionDiagnostics=$compositionDiagnosticsEnabled " +
+                "viewerDisplay=${display?.displayId} dexDisplay=$displayId " +
                 "flags=${window.attributes.flags}"
         )
         trackpad = TrackpadController(
@@ -424,7 +431,7 @@ class ViewerActivity : Activity(), SurfaceHolder.Callback {
                     "pointers=${event.pointerCount} downTime=${event.downTime} eventTime=${event.eventTime} " +
                     "x=${event.x} y=${event.y} ignored=$ignoreTouchUntilUp"
             )
-            if (focusExperiment && event.actionMasked == MotionEvent.ACTION_DOWN) {
+            if (compositionDiagnosticsEnabled && event.actionMasked == MotionEvent.ACTION_DOWN) {
                 sendInput("F TOUCH ${event.eventTime}")
             }
             if (ignoreTouchUntilUp && event.actionMasked != MotionEvent.ACTION_UP &&
@@ -561,14 +568,29 @@ class ViewerActivity : Activity(), SurfaceHolder.Callback {
                 "cursor=${action.x},${action.y} display=$displayId command=$command")
         }
         sendInput(command)
-        if (focusExperiment && action.type == PointerAction.Type.UP && action.button == MouseButton.SECONDARY) {
+        if (compositionDiagnosticsEnabled && action.type == PointerAction.Type.HOVER) {
+            requestCompositionSnapshot()
+        }
+        if (compositionDiagnosticsEnabled &&
+            action.type == PointerAction.Type.UP && action.button == MouseButton.SECONDARY
+        ) {
             sendInput("F SECONDARY ${android.os.SystemClock.uptimeMillis()}")
         }
         if (::cursor.isInitialized) cursor.invalidate()
     }
 
+    private fun requestCompositionSnapshot() {
+        val now = android.os.SystemClock.uptimeMillis()
+        if (now - lastCompositionSnapshotAt < COMPOSITION_SNAPSHOT_INTERVAL_MS) return
+        lastCompositionSnapshotAt = now
+        sendInput("F HOVER $now")
+    }
+
     private fun decodeStream(surface: Surface, stream: VideoStream) {
         var decoder: MediaCodec? = null
+        var framesReceived = 0L
+        var framesRendered = 0L
+        var lastFrameDiagnosticAt = 0L
         val socket = Socket()
         try {
             stream.socket = socket
@@ -615,7 +637,17 @@ class ViewerActivity : Activity(), SurfaceHolder.Callback {
                         buffer.clear()
                         buffer.put(bytes)
                         codec.queueInputBuffer(inputIndex, 0, bytes.size, presentationTimeUs, flags)
-                        drainDecoder(codec)
+                        framesReceived++
+                        framesRendered += drainDecoder(codec)
+                        val now = android.os.SystemClock.uptimeMillis()
+                        if (compositionDiagnosticsEnabled && now - lastFrameDiagnosticAt >= FRAME_DIAGNOSTIC_INTERVAL_MS) {
+                            lastFrameDiagnosticAt = now
+                            AdbDiagnostics.record(
+                                applicationContext,
+                                "Viewer video stream active display=$displayId received=$framesReceived " +
+                                "releasedToSurface=$framesRendered ptsUs=$presentationTimeUs"
+                            )
+                        }
                     }
                     else -> error("Unknown video stream message $type.")
                 }
@@ -638,12 +670,14 @@ class ViewerActivity : Activity(), SurfaceHolder.Callback {
         }
     }
 
-    private fun drainDecoder(codec: MediaCodec) {
+    private fun drainDecoder(codec: MediaCodec): Long {
         val info = MediaCodec.BufferInfo()
+        var rendered = 0L
         while (true) {
             val outputIndex = codec.dequeueOutputBuffer(info, 0)
-            if (outputIndex < 0) return
+            if (outputIndex < 0) return rendered
             codec.releaseOutputBuffer(outputIndex, true)
+            rendered++
         }
     }
 
@@ -671,5 +705,10 @@ class ViewerActivity : Activity(), SurfaceHolder.Callback {
                 View.SYSTEM_UI_FLAG_LAYOUT_FULLSCREEN or
                 View.SYSTEM_UI_FLAG_LAYOUT_HIDE_NAVIGATION
             )
+    }
+
+    private companion object {
+        const val COMPOSITION_SNAPSHOT_INTERVAL_MS = 3_000L
+        const val FRAME_DIAGNOSTIC_INTERVAL_MS = 5_000L
     }
 }

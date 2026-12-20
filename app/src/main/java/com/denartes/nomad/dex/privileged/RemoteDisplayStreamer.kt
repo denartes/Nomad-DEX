@@ -40,6 +40,8 @@ internal class RemoteDisplayStreamer(
     val inputPort: Int get() = controlServer.localPort
     private val stopped = AtomicBoolean(false)
     private val inputClients = InputClientRegistry()
+    private var previousSurfaceLayers: Set<String>? = null
+    private var previousCompositionDetails: Set<String>? = null
     private val codec: MediaCodec
     private var inputSurface: Surface? = null
     private var mirror: VirtualDisplay? = null
@@ -179,7 +181,7 @@ internal class RemoteDisplayStreamer(
                         }
                     } else if (line.startsWith("F ")) {
                         val fields = line.split(' ')
-                        if (fields.size != 3 || fields[1] !in listOf("TOUCH", "SECONDARY") ||
+                        if (fields.size != 3 || fields[1] !in listOf("TOUCH", "SECONDARY", "HOVER") ||
                             fields[2].toLongOrNull() == null
                         ) {
                             report("Window focus request rejected")
@@ -188,12 +190,62 @@ internal class RemoteDisplayStreamer(
                         try {
                             focusWorker.execute {
                                 val started = android.os.SystemClock.uptimeMillis()
-                                val snapshot = runCatching { WindowFocusDiagnostics.snapshot() }
-                                    .getOrElse { listOf("Window focus unavailable: ${it.javaClass.simpleName}") }
+                                val snapshot = runCatching { WindowFocusDiagnostics.compositionSnapshot() }
+                                    .getOrElse {
+                                        WindowFocusDiagnostics.CompositionSnapshot(
+                                            listOf("Window focus unavailable: ${it.javaClass.simpleName}"),
+                                            emptyList(),
+                                            emptyList()
+                                        )
+                                    }
                                 report("Window focus snapshot reason=${fields[1]} requested=${fields[2]} " +
                                     "started=$started completed=${android.os.SystemClock.uptimeMillis()} " +
                                     "dexDisplay=$displayId")
-                                snapshot.forEach { report("Window focus $it") }
+                                snapshot.windowDetails.forEach { report("Window focus $it") }
+                                val currentLayers = snapshot.layers.filterNot {
+                                    it.startsWith("SurfaceFlinger unavailable:") || it == "SurfaceFlinger: no matching data"
+                                }.toSet()
+                                if (currentLayers.isEmpty()) {
+                                    snapshot.layers.forEach { report(it) }
+                                } else {
+                                    val previous = previousSurfaceLayers
+                                    previousSurfaceLayers = currentLayers
+                                    report("SurfaceFlinger layer snapshot reason=${fields[1]} count=${currentLayers.size} " +
+                                        "baseline=${previous == null}")
+                                    if (previous == null) {
+                                        currentLayers.take(40).forEach { report("SurfaceFlinger layer $it") }
+                                    } else {
+                                        (currentLayers - previous).take(100)
+                                            .forEach { report("SurfaceFlinger layer added $it") }
+                                        (previous - currentLayers).take(100)
+                                            .forEach { report("SurfaceFlinger layer removed $it") }
+                                        if (currentLayers == previous) report("SurfaceFlinger layer names unchanged")
+                                    }
+                                }
+                                val compositionDetails = snapshot.compositionDetails.filterNot {
+                                    it.startsWith("SurfaceFlinger composition unavailable:") ||
+                                        it == "SurfaceFlinger composition: no matching data"
+                                }.toSet()
+                                if (compositionDetails.isEmpty()) {
+                                    snapshot.compositionDetails.forEach { report(it) }
+                                } else {
+                                    val previousDetails = previousCompositionDetails
+                                    previousCompositionDetails = compositionDetails
+                                    report("SurfaceFlinger composition snapshot reason=${fields[1]} " +
+                                        "details=${compositionDetails.size} baseline=${previousDetails == null}")
+                                    if (previousDetails == null) {
+                                        compositionDetails.take(40)
+                                            .forEach { report("SurfaceFlinger composition $it") }
+                                    } else {
+                                        (compositionDetails - previousDetails).take(100)
+                                            .forEach { report("SurfaceFlinger composition changed+ $it") }
+                                        (previousDetails - compositionDetails).take(100)
+                                            .forEach { report("SurfaceFlinger composition changed- $it") }
+                                        if (compositionDetails == previousDetails) {
+                                            report("SurfaceFlinger composition details unchanged")
+                                        }
+                                    }
+                                }
                             }
                         } catch (_: RejectedExecutionException) {
                             report("Window focus snapshot skipped: diagnostic queue full")

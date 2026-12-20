@@ -70,6 +70,18 @@ class TroubleshootingActivity : Activity() {
         content.addView(TextView(this).apply {
             text = getString(R.string.experiment_non_focusable_warning)
         })
+        content.addView(CheckBox(this).apply {
+            text = getString(R.string.experiment_composition_diagnostics)
+            isChecked = pointerSettings.getBoolean(PointerSettings.EXPERIMENT_COMPOSITION_DIAGNOSTICS, false)
+            setOnCheckedChangeListener { _, checked ->
+                pointerSettings.edit()
+                    .putBoolean(PointerSettings.EXPERIMENT_COMPOSITION_DIAGNOSTICS, checked)
+                    .apply()
+            }
+        })
+        content.addView(TextView(this).apply {
+            text = getString(R.string.experiment_composition_diagnostics_warning)
+        })
         content.addView(TextView(this).apply {
             text = diagnostics
             textSize = 15f
