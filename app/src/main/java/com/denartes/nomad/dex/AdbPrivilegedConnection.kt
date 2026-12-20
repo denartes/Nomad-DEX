@@ -6,9 +6,14 @@ import com.trinadhthatakula.wadb.WadbSession
 import com.trinadhthatakula.wadb.WadbTerminal
 import java.io.BufferedReader
 import java.io.Closeable
+import java.io.File
+import java.io.FileOutputStream
 import java.io.InputStreamReader
+import java.net.InetAddress
+import java.net.ServerSocket
 import java.security.KeyStore
 import java.security.MessageDigest
+import java.security.SecureRandom
 import java.util.Base64
 import java.util.concurrent.CompletableFuture
 import java.util.concurrent.Executors
@@ -266,6 +271,97 @@ class AdbPrivilegedConnection(
         StreamInfo(values[0].toInt(), values[1], values[2].toInt(), values[3].toInt(), values[4].toInt())
     }
 
+    fun captureDesktopScreenshot(displayId: Int): Result<CapturedDesktopScreenshot> = runCatching {
+        require(displayId > 0)
+        val directory = File(appContext.cacheDir, "display-captures").apply { mkdirs() }
+        check(directory.isDirectory) { "Could not create screenshot cache directory." }
+        directory.listFiles()?.sortedByDescending(File::lastModified)?.drop(2)?.forEach(File::delete)
+        val destination = File(directory, "dex-display-${System.currentTimeMillis()}.png")
+        val partial = File(directory, "${destination.name}.partial")
+        val token = ByteArray(32).also(SecureRandom()::nextBytes).joinToString("") { "%02x".format(it) }
+        var imageWidth = 0
+        var imageHeight = 0
+        var transferred = 0L
+        ServerSocket(0, 1, InetAddress.getByName("127.0.0.1")).use { server ->
+            server.soTimeout = SCREENSHOT_TIMEOUT_MS
+            val transfer = CompletableFuture<Pair<Long, Pair<Int, Int>>>()
+            val receiver = Thread({
+                try {
+                    server.accept().use { socket ->
+                        socket.soTimeout = SCREENSHOT_TIMEOUT_MS
+                        val input = socket.getInputStream()
+                        val receivedToken = ByteArray(token.length)
+                        for (index in receivedToken.indices) {
+                            val value = input.read()
+                            check(value >= 0 && value != '\n'.code) { "Screenshot sender authentication failed." }
+                            receivedToken[index] = value.toByte()
+                        }
+                        check(input.read() == '\n'.code) { "Screenshot sender authentication failed." }
+                        check(MessageDigest.isEqual(token.toByteArray(Charsets.US_ASCII), receivedToken)) {
+                            "Screenshot sender authentication failed."
+                        }
+                        var total = 0L
+                        FileOutputStream(partial).use { output ->
+                            val buffer = ByteArray(32 * 1024)
+                            while (true) {
+                                val count = input.read(buffer)
+                                if (count < 0) break
+                                total += count
+                                check(total <= PngScreenshotMetadata.MAX_BYTES) { "Screenshot exceeded the size limit." }
+                                output.write(buffer, 0, count)
+                            }
+                        }
+                        check(total >= PngScreenshotMetadata.HEADER_SIZE) { "Screenshot data was empty or incomplete." }
+                        val header = ByteArray(PngScreenshotMetadata.HEADER_SIZE)
+                        partial.inputStream().use { png ->
+                            var offset = 0
+                            while (offset < header.size) {
+                                val count = png.read(header, offset, header.size - offset)
+                                check(count > 0) { "Screenshot PNG header was incomplete." }
+                                offset += count
+                            }
+                        }
+                        val (width, height) = PngScreenshotMetadata.dimensions(header)
+                        check(partial.renameTo(destination)) { "Could not finalize screenshot file." }
+                        transfer.complete(total to (width to height))
+                    }
+                } catch (failure: Throwable) {
+                    transfer.completeExceptionally(failure)
+                }
+            }, "NomadDEX-screenshot-receiver").apply {
+                isDaemon = true
+                start()
+            }
+            try {
+                val response = request("CAPTURE:$displayId:${server.localPort}:$token", 35)
+                check(response.startsWith("CAPTURED|")) { "Invalid screenshot response from shell service." }
+                val (byteCount, dimensions) = transfer.get(SCREENSHOT_TIMEOUT_MS.toLong(), TimeUnit.MILLISECONDS)
+                transferred = byteCount
+                imageWidth = dimensions.first
+                imageHeight = dimensions.second
+                check(response.substringAfter('|').toLongOrNull() == transferred) {
+                    "Screenshot byte count did not match shell capture."
+                }
+            } catch (failure: Throwable) {
+                server.close()
+                receiver.join(1_000)
+                partial.delete()
+                destination.delete()
+                throw failure
+            }
+        }
+        AdbDiagnostics.record(
+            appContext,
+            "Captured DeX display screenshot display=$displayId width=$imageWidth height=$imageHeight bytes=$transferred"
+        )
+        CapturedDesktopScreenshot(destination, imageWidth, imageHeight, transferred)
+    }.onFailure {
+        AdbDiagnostics.record(
+            appContext,
+            "DeX display screenshot failed ${it.javaClass.simpleName}: ${it.message ?: "no detail"}"
+        )
+    }
+
     private fun readManualPort(key: String): Int? =
         appContext.getSharedPreferences(PORT_PREFERENCES, Context.MODE_PRIVATE)
             .getInt(key, 0)
@@ -427,8 +523,11 @@ class AdbPrivilegedConnection(
 
     data class DesktopSession(val displayId: Int, val width: Int, val height: Int)
     data class StreamInfo(val port: Int, val token: String, val width: Int, val height: Int, val inputPort: Int)
+    data class CapturedDesktopScreenshot(val file: File, val width: Int, val height: Int, val bytes: Long)
 
     companion object {
+        private const val SCREENSHOT_TIMEOUT_MS = 25_000
+
         private const val IDENTITY = "nomaddex"
         private const val PAIRING_PREFERENCES = "pairing_evidence"
         private const val CONFIRMED_IDENTITY = "confirmed_identity"

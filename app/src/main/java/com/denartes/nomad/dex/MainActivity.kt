@@ -32,6 +32,7 @@ class MainActivity : Activity() {
     private var notifiedPairingEndpoint: AdbEndpoint? = null
     private var connectionAttemptRunning = false
     private var settingsOpenedForCurrentWait = false
+    @Volatile private var activeDisplayId = -1
     @Volatile private var shuttingDown = false
     private var progressAnimator: ObjectAnimator? = null
     @Volatile private var diagnosticStatus = "Wireless debugging has not connected yet."
@@ -89,6 +90,12 @@ class MainActivity : Activity() {
     @Deprecated("Deprecated in Android")
     override fun onActivityResult(requestCode: Int, resultCode: Int, data: Intent?) {
         super.onActivityResult(requestCode, resultCode, data)
+        if (requestCode == TROUBLESHOOTING_REQUEST && resultCode == RESULT_OK &&
+            data?.getBooleanExtra(TroubleshootingActivity.EXTRA_CAPTURE_DISPLAY_SCREENSHOT, false) == true
+        ) {
+            captureDesktopScreenshot()
+            return
+        }
         if (requestCode != TROUBLESHOOTING_REQUEST || resultCode != RESULT_OK) return
         connection.refreshManualPorts()
         discoveryStarted = false
@@ -364,6 +371,7 @@ class MainActivity : Activity() {
     }
 
     private fun startDesktopStream(desktop: AdbPrivilegedConnection.DesktopSession) {
+        activeDisplayId = desktop.displayId
         transition(StartupEvent.STREAM_STARTED)
         worker.execute {
             val result = connection.startStream()
@@ -459,6 +467,7 @@ class MainActivity : Activity() {
             val result = connection.stopSession()
             runOnUiThread {
                 result.onSuccess {
+                    activeDisplayId = -1
                     PairingNotification.cancel(this)
                     transition(StartupEvent.STOP_SUCCEEDED)
                 }.onFailure {
@@ -604,9 +613,50 @@ class MainActivity : Activity() {
                 .putExtra(
                     TroubleshootingActivity.EXTRA_NOTIFICATIONS_ALLOWED,
                     hasNotificationPermission() && PairingNotification.notificationsEnabled(this)
+                )
+                .putExtra(
+                    TroubleshootingActivity.EXTRA_CAPTURE_AVAILABLE,
+                    state.stage == StartupStage.RUNNING && activeDisplayId > 0
                 ),
             TROUBLESHOOTING_REQUEST
         )
+    }
+
+    private fun captureDesktopScreenshot() {
+        if (state.stage != StartupStage.RUNNING || activeDisplayId <= 0) {
+            android.widget.Toast.makeText(this, R.string.capture_requires_active_session, android.widget.Toast.LENGTH_LONG)
+                .show()
+            return
+        }
+        val displayId = activeDisplayId
+        AdbDiagnostics.record(this, "User requested source display screenshot display=$displayId")
+        android.widget.Toast.makeText(this, R.string.capture_started, android.widget.Toast.LENGTH_SHORT).show()
+        worker.execute {
+            val result = connection.captureDesktopScreenshot(displayId)
+            runOnUiThread {
+                result.onSuccess { screenshot ->
+                    getSharedPreferences(TroubleshootingActivity.CAPTURE_PREFERENCES, MODE_PRIVATE).edit()
+                        .putString(TroubleshootingActivity.CAPTURE_FILE, screenshot.file.absolutePath)
+                        .putInt(TroubleshootingActivity.CAPTURE_WIDTH, screenshot.width)
+                        .putInt(TroubleshootingActivity.CAPTURE_HEIGHT, screenshot.height)
+                        .putLong(TroubleshootingActivity.CAPTURE_BYTES, screenshot.bytes)
+                        .putInt(TroubleshootingActivity.CAPTURE_DISPLAY_ID, displayId)
+                        .putLong(TroubleshootingActivity.CAPTURED_AT, System.currentTimeMillis())
+                        .apply()
+                    android.widget.Toast.makeText(
+                        this,
+                        getString(R.string.capture_complete, screenshot.width, screenshot.height),
+                        android.widget.Toast.LENGTH_LONG
+                    ).show()
+                }.onFailure {
+                    android.widget.Toast.makeText(
+                        this,
+                        getString(R.string.capture_failed, it.message ?: it.javaClass.simpleName),
+                        android.widget.Toast.LENGTH_LONG
+                    ).show()
+                }
+            }
+        }
     }
 
     private val Int.dp: Int get() = (this * resources.displayMetrics.density).toInt()

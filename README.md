@@ -139,6 +139,15 @@ composition diagnostics when the comparison is complete. Review diagnostics
 before sharing them: focus and layer snapshots may include window and
 application names.
 
+While a DeX session is running, Troubleshooting can capture a PNG screenshot
+directly from the active DeX display through the privileged shell service.
+Review the image preview, then save it with **Save source display PNG**. Compare
+this source-display image with the viewer during a taskbar preview to determine
+whether black pixels are already present in the captured DeX display or appear
+later in the viewer pipeline. Captures are stored in the app cache (up to three
+recent images) and are not included in exported text diagnostics. The screenshot
+may contain private on-screen content; review it before saving or sharing.
+
 ## Architecture
 
 Nomad DEX uses the WADB Android library to discover and authenticate to the

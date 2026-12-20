@@ -10,6 +10,16 @@
     <string name="save_diagnostics">Save diagnostics</string>
     <string name="diagnostics_saved">Diagnostics saved.</string>
     <string name="diagnostics_save_failed">Could not save diagnostics.</string>
+    <string name="capture_source_display">Capture DeX display for diagnosis</string>
+    <string name="capture_privacy_warning">This is a full screenshot of the DeX display and may contain private content. Review it before saving or sharing.</string>
+    <string name="capture_requires_active_session">Start DeX before capturing its display.</string>
+    <string name="capture_started">Capturing DeX display…</string>
+    <string name="capture_complete">Source display captured (%1$d × %2$d). Open Troubleshooting to review or save it.</string>
+    <string name="capture_failed">Display capture failed: %1$s</string>
+    <string name="capture_preview_description">Captured DeX display %3$d at %1$d × %2$d on %4$s.</string>
+    <string name="save_source_display_capture">Save source display PNG</string>
+    <string name="capture_saved">Source display capture saved.</string>
+    <string name="capture_save_failed">Could not save source display capture.</string>
     <string name="experiment_non_focusable">Experimental: non-focusable touch viewer</string>
     <string name="experiment_non_focusable_warning">Applies when the viewer next opens. This working reference can affect desktop previews. Touch should remain available, but keyboard input, navigation and immersive mode may be affected. Use Exit experiment in the viewer, disable this setting, and restart the session to restore normal behavior.</string>
     <string name="experiment_composition_diagnostics">Experimental: display composition diagnostics</string>

@@ -6,6 +6,9 @@ import java.io.BufferedReader
 import java.io.PrintWriter
 import java.io.StringWriter
 import java.io.InputStreamReader
+import java.net.InetAddress
+import java.net.Socket
+import java.util.concurrent.TimeUnit
 
 /**
  * Entry point launched by the user's paired ADB shell with app_process.
@@ -48,6 +51,15 @@ object ShellEntry {
                         }
                         "STREAM" -> service.startStream()
                         "LIST" -> service.list()
+                        "CAPTURE" -> {
+                            require(command.size == 4) { "Invalid display capture request." }
+                            val displayId = command[1].toIntOrNull()
+                                ?: error("Invalid display capture ID.")
+                            val port = command[2].toIntOrNull()
+                                ?: error("Invalid display capture port.")
+                            val token = command[3]
+                            "CAPTURED|${service.captureDisplayScreenshot(displayId, port, token)}"
+                        }
                         "QUIT" -> {
                             service.stop()
                             respond(id, "OK", "stopped")
@@ -165,6 +177,72 @@ object ShellEntry {
             "${it.id},${it.name.replace(';', ' ')},${it.width}x${it.height}"
         }
 
+        fun captureDisplayScreenshot(displayId: Int, port: Int, token: String): Long {
+            check(desktopDisplayId == displayId && desktopDisplayId > 0) {
+                "The requested DeX display is not the active session display."
+            }
+            require(port in 1..65535 && token.matches(Regex("[a-f0-9]{64}"))) {
+                "Invalid screenshot receiver."
+            }
+            val screenshot = ProcessBuilder(
+                "/system/bin/screencap",
+                "-d",
+                displayId.toString(),
+                "-p"
+            ).start()
+            val errors = StringBuilder()
+            val errorReader = Thread({
+                runCatching {
+                    screenshot.errorStream.bufferedReader().useLines { lines ->
+                        lines.forEach { line ->
+                            synchronized(errors) {
+                                if (errors.length < 2048) errors.append(line.take(512)).append('\n')
+                            }
+                        }
+                    }
+                }
+            }, "NomadDEX-screenshot-errors").apply { isDaemon = true; start() }
+            var bytes = 0L
+            try {
+                Socket().use { socket ->
+                    socket.connect(
+                        java.net.InetSocketAddress(InetAddress.getByAddress(byteArrayOf(127, 0, 0, 1)), port),
+                        5_000
+                    )
+                    socket.soTimeout = SCREENSHOT_TIMEOUT_MS
+                    val output = socket.getOutputStream()
+                    output.write((token + "\n").toByteArray(Charsets.US_ASCII))
+                    val buffer = ByteArray(32 * 1024)
+                    screenshot.inputStream.use { input ->
+                        while (true) {
+                            val count = input.read(buffer)
+                            if (count < 0) break
+                            bytes += count
+                            check(bytes <= MAX_SCREENSHOT_BYTES) {
+                                "DeX screenshot exceeded the $MAX_SCREENSHOT_BYTES-byte limit."
+                            }
+                            output.write(buffer, 0, count)
+                        }
+                    }
+                    output.flush()
+                    check(screenshot.waitFor(SCREENSHOT_TIMEOUT_MS.toLong(), TimeUnit.MILLISECONDS)) {
+                        "Timed out capturing the DeX display."
+                    }
+                    errorReader.join(1_000)
+                    check(screenshot.exitValue() == 0) {
+                        "Could not capture DeX display: ${synchronized(errors) { errors.toString().trim() }}"
+                    }
+                }
+            } catch (failure: Throwable) {
+                screenshot.destroyForcibly()
+                throw failure
+            } finally {
+                if (screenshot.isAlive) screenshot.destroyForcibly()
+            }
+            check(bytes >= 24) { "DeX screenshot was empty." }
+            return bytes
+        }
+
         private fun desktopInfo(id: Int): String {
             val display = displayManager.displays().singleOrNull { it.id == id }
                 ?: error("The active DeX desktop display disappeared.")
@@ -208,7 +286,13 @@ object ShellEntry {
                 if (!process.waitFor(5, java.util.concurrent.TimeUnit.SECONDS)) {
                     process.destroyForcibly()
                 }
+
             }
+        }
+
+        companion object {
+            private const val SCREENSHOT_TIMEOUT_MS = 25_000
+            private const val MAX_SCREENSHOT_BYTES = 20L * 1024 * 1024
         }
     }
 }
