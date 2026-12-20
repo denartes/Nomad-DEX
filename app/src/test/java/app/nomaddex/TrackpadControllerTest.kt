@@ -10,7 +10,8 @@ class TrackpadControllerTest {
         val trackpad = TrackpadController(1920, 1080)
 
         trackpad.onDown(20f, 30f, 0)
-        assertEquals(2, trackpad.onUp(80).size)
+        assertTrue(trackpad.onUp(80).isEmpty())
+        assertEquals(2, trackpad.confirmSingleTap().size)
 
         assertEquals(960f, trackpad.cursorX, 0f)
         assertEquals(540f, trackpad.cursorY, 0f)
@@ -46,31 +47,30 @@ class TrackpadControllerTest {
     }
 
     @Test
-    fun shortTapFollowedByLongPressStartsDrag() {
+    fun confirmedSingleTapAndDoubleTapDragAreSeparateGestures() {
         val trackpad = TrackpadController(1920, 1080)
         trackpad.onDown(0f, 0f, 0)
-        val click = trackpad.onUp(100)
+        assertTrue(trackpad.onUp(100).isEmpty())
+        val click = trackpad.confirmSingleTap()
         assertEquals(listOf(PointerAction.Type.DOWN, PointerAction.Type.UP), click.map { it.type })
         assertEquals(MouseButton.PRIMARY, click.first().button)
 
-        val down = trackpad.onDown(0f, 0f, 300).single()
+        trackpad.onDown(0f, 0f, 300)
+        val down = trackpad.beginPrimaryDrag().single()
         assertEquals(PointerAction.Type.DOWN, down.type)
         assertEquals(MouseButton.PRIMARY, down.button)
-        assertTrue(trackpad.onHold(649).isEmpty())
-        assertTrue(trackpad.onHold(650).isEmpty())
         assertEquals(PointerAction.Type.MOVE, trackpad.onMove(20f, 0f, 700, 1920f, 1080f).single().type)
         assertEquals(PointerAction.Type.UP, trackpad.onUp(750).single().type)
+        assertTrue(trackpad.confirmSingleTap().isEmpty())
     }
 
     @Test
     fun stationaryLongPressProducesSecondaryButtonDownAndUp() {
         val trackpad = TrackpadController(1920, 1080)
         trackpad.onDown(500f, 300f, 100)
-        assertTrue(trackpad.onHold(449).isEmpty())
-        val down = trackpad.onHold(450).single()
+        val down = trackpad.beginSecondaryHold().single()
         assertEquals(PointerAction.Type.DOWN, down.type)
         assertEquals(MouseButton.SECONDARY, down.button)
-        assertTrue(trackpad.onHold(800).isEmpty())
         val up = trackpad.onUp(900).single()
         assertEquals(PointerAction.Type.UP, up.type)
         assertEquals(MouseButton.SECONDARY, up.button)
@@ -80,15 +80,15 @@ class TrackpadControllerTest {
     fun rightAndLeftHoldGesturesRemainHeldWhileMovingAndRelease() {
         val trackpad = TrackpadController(1920, 1080, touchSlop = 1f)
         trackpad.onDown(0f, 0f, 0)
-        val rightDown = trackpad.onHold(350).single()
+        val rightDown = trackpad.beginSecondaryHold().single()
         assertEquals(MouseButton.SECONDARY, rightDown.button)
         assertEquals(PointerAction.Type.MOVE, trackpad.onMove(20f, 0f, 400, 1920f, 1080f).single().type)
         assertEquals(MouseButton.SECONDARY, trackpad.onUp(450).single().button)
 
         trackpad.onDown(0f, 0f, 1000)
         trackpad.onUp(1050)
-        val leftDown = trackpad.onDown(0f, 0f, 1100).single()
-        assertTrue(trackpad.onHold(1450).isEmpty())
+        trackpad.onDown(0f, 0f, 1100)
+        val leftDown = trackpad.beginPrimaryDrag().single()
         assertEquals(MouseButton.PRIMARY, leftDown.button)
         assertEquals(PointerAction.Type.MOVE, trackpad.onMove(20f, 0f, 1500, 1920f, 1080f).single().type)
         assertEquals(MouseButton.PRIMARY, trackpad.onUp(1550).single().button)
@@ -99,63 +99,63 @@ class TrackpadControllerTest {
         val trackpad = TrackpadController(1920, 1080)
         trackpad.onDown(0f, 0f, 0)
         trackpad.onUp(100)
-        val actions = trackpad.onDown(0f, 0f, 200)
-        assertTrue(trackpad.onHold(550).isEmpty())
+        trackpad.onDown(0f, 0f, 200)
+        val actions = trackpad.beginPrimaryDrag()
         assertEquals(1, actions.size)
         assertEquals(MouseButton.PRIMARY, actions.single().button)
         assertEquals(MouseButton.PRIMARY, trackpad.onUp(600).single().button)
     }
 
     @Test
-    fun secondTapPressIsHeldUntilReleaseWithoutMovementOrTimer() {
+    fun secondTapPressIsHeldUntilReleaseWithoutAnExtraClick() {
         val trackpad = TrackpadController(1920, 1080)
-        assertTrue(trackpad.onDown(20f, 20f, 0).isEmpty())
-        val click = trackpad.onUp(100)
-        val secondDown = trackpad.onDown(500f, 500f, 150)
-        assertEquals(listOf(PointerAction.Type.DOWN, PointerAction.Type.UP), click.map { it.type })
+        trackpad.onDown(20f, 20f, 0)
+        assertTrue(trackpad.onUp(100).isEmpty())
+        trackpad.onDown(500f, 500f, 150)
+        val secondDown = trackpad.beginPrimaryDrag()
         assertEquals(PointerAction.Type.DOWN, secondDown.single().type)
         assertEquals(MouseButton.PRIMARY, secondDown.single().button)
         assertEquals(960, secondDown.single().x)
         assertEquals(540, secondDown.single().y)
-        assertTrue(trackpad.onHold(900).isEmpty())
         val up = trackpad.onUp(1000).single()
         assertEquals(PointerAction.Type.UP, up.type)
         assertEquals(MouseButton.PRIMARY, up.button)
+        assertTrue(trackpad.confirmSingleTap().isEmpty())
     }
 
     @Test
-    fun secondTapReleaseGeneratesOneCompleteSecondClick() {
+    fun secondTapReleaseEmitsOnlyHeldButtonUp() {
         val trackpad = TrackpadController(1920, 1080)
         trackpad.onDown(0f, 0f, 0)
         trackpad.onUp(100)
-        val actions = trackpad.onDown(0f, 0f, 200) + trackpad.onUp(220)
-        assertEquals(listOf(PointerAction.Type.DOWN, PointerAction.Type.UP), actions.map { it.type })
-        assertTrue(actions.all { it.button == MouseButton.PRIMARY })
+        trackpad.onDown(0f, 0f, 200)
+        assertTrue(trackpad.beginPrimaryDrag().single().type == PointerAction.Type.DOWN)
+        val release = trackpad.onUp(220)
+        assertEquals(listOf(PointerAction.Type.UP), release.map { it.type })
+        assertTrue(release.all { it.button == MouseButton.PRIMARY })
     }
 
     @Test
-    fun movementBeforeHoldCancelsLongPress() {
+    fun movementPreventsTapAndSecondaryHoldRecognition() {
         val trackpad = TrackpadController(1920, 1080, touchSlop = 1f)
         trackpad.onDown(0f, 0f, 0)
         assertEquals(PointerAction.Type.HOVER, trackpad.onMove(10f, 0f, 100, 1920f, 1080f).single().type)
-        assertTrue(trackpad.onHold(400).isEmpty())
+        assertTrue(trackpad.beginSecondaryHold().isEmpty())
         assertTrue(trackpad.onUp(500).isEmpty())
     }
 
     @Test
-    fun holdGestureThresholdsAreConfigurable() {
+    fun trackpadMovementThresholdIsConfigurable() {
         val trackpad = TrackpadController(
             1920,
             1080,
             touchSlop = 2f,
             tapTimeoutMs = 100,
-            longPressTimeoutMs = 200,
-            doubleTapTimeoutMs = 150
+            scrollSlop = 5f
         )
-        assertEquals(200L, trackpad.holdDelayMs)
         trackpad.onDown(0f, 0f, 0)
-        assertTrue(trackpad.onHold(199).isEmpty())
-        assertEquals(MouseButton.SECONDARY, trackpad.onHold(200).single().button)
+        assertTrue(trackpad.onMove(1f, 0f, 10, 1920f, 1080f).isEmpty())
+        assertEquals(PointerAction.Type.HOVER, trackpad.onMove(3f, 0f, 20, 1920f, 1080f).single().type)
     }
 
     @Test
@@ -228,12 +228,12 @@ class TrackpadControllerTest {
     fun stationarySingleLongPressIsASecondaryClickAndMovementBeforeItIsHover() {
         val trackpad = TrackpadController(1920, 1080)
         trackpad.onDown(0f, 0f, 0)
-        assertEquals(PointerAction.Type.DOWN, trackpad.onHold(350).single().type)
+        assertEquals(PointerAction.Type.DOWN, trackpad.beginSecondaryHold().single().type)
         assertEquals(MouseButton.SECONDARY, trackpad.onUp(400).single().button)
 
         trackpad.onDown(0f, 0f, 500)
         assertEquals(PointerAction.Type.HOVER, trackpad.onMove(20f, 0f, 600, 1920f, 1080f).single().type)
-        assertTrue(trackpad.onHold(900).isEmpty())
+        assertTrue(trackpad.beginSecondaryHold().isEmpty())
         assertTrue(trackpad.onUp(1000).isEmpty())
     }
 
@@ -242,14 +242,15 @@ class TrackpadControllerTest {
         val trackpad = TrackpadController(1920, 1080)
         trackpad.onDown(0f, 0f, 0)
         trackpad.onUp(100)
-        assertEquals(MouseButton.PRIMARY, trackpad.onDown(0f, 0f, 200).single().button)
+        trackpad.onDown(0f, 0f, 200)
+        assertEquals(MouseButton.PRIMARY, trackpad.beginPrimaryDrag().single().button)
         assertEquals(PointerAction.Type.MOVE, trackpad.onMove(20f, 0f, 220, 1920f, 1080f).single().type)
-        assertTrue(trackpad.onHold(600).isEmpty())
+        assertTrue(trackpad.beginSecondaryHold().isEmpty())
         assertEquals(MouseButton.PRIMARY, trackpad.onUp(700).single().button)
         trackpad.onDown(0f, 0f, 800)
         trackpad.onUp(900)
         trackpad.onDown(0f, 0f, 1201)
-        assertEquals(MouseButton.SECONDARY, trackpad.onHold(1551).single().button)
+        assertEquals(MouseButton.SECONDARY, trackpad.beginSecondaryHold().single().button)
     }
 
     @Test
@@ -258,8 +259,8 @@ class TrackpadControllerTest {
         fun beginDrag(start: Long) {
             trackpad.onDown(0f, 0f, start)
             trackpad.onUp(start + 50)
-            assertEquals(PointerAction.Type.DOWN, trackpad.onDown(0f, 0f, start + 100).single().type)
-            assertTrue(trackpad.onHold(start + 450).isEmpty())
+            trackpad.onDown(0f, 0f, start + 100)
+            assertEquals(PointerAction.Type.DOWN, trackpad.beginPrimaryDrag().single().type)
         }
         beginDrag(0)
         assertEquals(PointerAction.Type.UP, trackpad.cancel().single().type)

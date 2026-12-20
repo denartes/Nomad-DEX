@@ -63,9 +63,6 @@ class TroubleshootingActivity : Activity() {
             "Scroll sensitivity"
         )
         addGestureControl(content, pointerSettings, PointerSettings.TOUCH_SLOP, "Touch movement threshold", 2, 30, 8)
-        addGestureControl(content, pointerSettings, PointerSettings.TAP_TIMEOUT, "Tap timeout", 100, 400, 250)
-        addGestureControl(content, pointerSettings, PointerSettings.HOLD_TIMEOUT, "Hold timeout", 200, 800, 350)
-        addGestureControl(content, pointerSettings, PointerSettings.DOUBLE_TAP_TIMEOUT, "Second-gesture timeout", 150, 500, 300)
         addGestureControl(content, pointerSettings, PointerSettings.SCROLL_SLOP, "Scroll movement threshold", 2, 30, 10)
         val savedPorts = getSharedPreferences(PORT_PREFERENCES, MODE_PRIVATE)
         val pairingPort = portInput(

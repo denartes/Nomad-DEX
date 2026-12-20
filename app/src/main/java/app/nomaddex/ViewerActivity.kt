@@ -9,6 +9,7 @@ import android.media.MediaCodec
 import android.media.MediaFormat
 import android.os.Bundle
 import android.view.Gravity
+import android.view.GestureDetector
 import android.view.InputDevice
 import android.view.KeyEvent
 import android.view.MotionEvent
@@ -58,6 +59,7 @@ class ViewerActivity : Activity(), SurfaceHolder.Callback {
     )
     private lateinit var cursor: CursorView
     private lateinit var trackpad: TrackpadController
+    private lateinit var trackpadGestureDetector: GestureDetector
     private var ignoreTouchUntilUp = false
     private var physicalButtons = mutableSetOf<MouseButton>()
 
@@ -81,27 +83,47 @@ class ViewerActivity : Activity(), SurfaceHolder.Callback {
             height,
             pointerPreferences.getFloat(PointerSettings.POINTER_SENSITIVITY, PointerSettings.DEFAULT_SENSITIVITY),
             pointerPreferences.getFloat(PointerSettings.SCROLL_SENSITIVITY, PointerSettings.DEFAULT_SENSITIVITY),
-            pointerPreferences.getInt(
+            touchSlop = pointerPreferences.getInt(
                 PointerSettings.TOUCH_SLOP,
                 PointerSettings.DEFAULT_TOUCH_SLOP.toInt()
             ).toFloat(),
-            pointerPreferences.getInt(
-                PointerSettings.TAP_TIMEOUT,
-                PointerSettings.DEFAULT_TAP_TIMEOUT_MS.toInt()
-            ).toLong(),
-            pointerPreferences.getInt(
-                PointerSettings.HOLD_TIMEOUT,
-                PointerSettings.DEFAULT_HOLD_TIMEOUT_MS.toInt()
-            ).toLong(),
-            pointerPreferences.getInt(
+            scrollSlop = pointerPreferences.getInt(
                 PointerSettings.SCROLL_SLOP,
                 PointerSettings.DEFAULT_SCROLL_SLOP.toInt()
-            ).toFloat(),
-            pointerPreferences.getInt(
-                PointerSettings.DOUBLE_TAP_TIMEOUT,
-                PointerSettings.DEFAULT_DOUBLE_TAP_TIMEOUT_MS.toInt()
-            ).toLong()
+            ).toFloat()
         )
+        trackpadGestureDetector = GestureDetector(this, object : GestureDetector.SimpleOnGestureListener() {
+            override fun onDown(event: MotionEvent): Boolean = true
+
+            override fun onSingleTapConfirmed(event: MotionEvent): Boolean {
+                val actions = trackpad.confirmSingleTap()
+                AdbDiagnostics.record(
+                    this@ViewerActivity,
+                    "Android gesture confirmed single tap actions=${actions.map { "${it.type}:${it.button}" }}"
+                )
+                dispatchPointerActions(actions)
+                return true
+            }
+
+            override fun onDoubleTap(event: MotionEvent): Boolean {
+                val actions = trackpad.beginPrimaryDrag()
+                AdbDiagnostics.record(
+                    this@ViewerActivity,
+                    "Android GestureDetector recognized double-tap drag actions=${actions.map { "${it.type}:${it.button}" }}"
+                )
+                dispatchPointerActions(actions)
+                return true
+            }
+
+            override fun onLongPress(event: MotionEvent) {
+                val actions = trackpad.beginSecondaryHold()
+                AdbDiagnostics.record(
+                    this@ViewerActivity,
+                    "Android GestureDetector recognized long-press actions=${actions.map { "${it.type}:${it.button}" }}"
+                )
+                dispatchPointerActions(actions)
+            }
+        })
         window.addFlags(WindowManager.LayoutParams.FLAG_KEEP_SCREEN_ON)
         window.attributes = window.attributes.apply {
             layoutInDisplayCutoutMode = WindowManager.LayoutParams.LAYOUT_IN_DISPLAY_CUTOUT_MODE_SHORT_EDGES
@@ -255,16 +277,7 @@ class ViewerActivity : Activity(), SurfaceHolder.Callback {
     }
 
     private inner class CursorView : View(this@ViewerActivity) {
-        private val dragHold = Runnable {
-            val actions = trackpad.onHold(android.os.SystemClock.uptimeMillis())
-            AdbDiagnostics.record(
-                this@ViewerActivity,
-                "Trackpad hold timer fired recognized=${actions.map { "${it.type}:${it.button}" }}"
-            )
-            dispatchPointerActions(actions)
-        }
         fun resetAfterDisconnect() {
-            removeCallbacks(dragHold)
             trackpad.cancel()
             physicalButtons.clear()
             ignoreTouchUntilUp = true
@@ -314,16 +327,15 @@ class ViewerActivity : Activity(), SurfaceHolder.Callback {
             if (ignoreTouchUntilUp && event.actionMasked != MotionEvent.ACTION_UP &&
                 event.actionMasked != MotionEvent.ACTION_CANCEL && event.actionMasked != MotionEvent.ACTION_DOWN
             ) return true
+            if (event.actionMasked == MotionEvent.ACTION_DOWN) {
+                trackpad.onDown(event.x, event.y, event.eventTime)
+            }
+            trackpadGestureDetector.onTouchEvent(event)
             when (event.actionMasked) {
                 MotionEvent.ACTION_DOWN -> {
                     ignoreTouchUntilUp = false
-                    val actions = trackpad.onDown(event.x, event.y, event.eventTime)
-                    dispatchPointerActions(actions)
-                    removeCallbacks(dragHold)
-                    if (actions.isEmpty()) postDelayed(dragHold, trackpad.holdDelayMs)
                 }
                 MotionEvent.ACTION_POINTER_DOWN -> if (event.pointerCount == 2) {
-                    removeCallbacks(dragHold)
                     val actions = trackpad.onSecondFingerDown(
                         (event.getY(0) + event.getY(1)) / 2f,
                         event.eventTime
@@ -347,7 +359,6 @@ class ViewerActivity : Activity(), SurfaceHolder.Callback {
                     ignoreTouchUntilUp = true
                 }
                 MotionEvent.ACTION_UP -> {
-                    removeCallbacks(dragHold)
                     if (!ignoreTouchUntilUp) {
                         val actions = trackpad.onUp(event.eventTime)
                         AdbDiagnostics.record(this@ViewerActivity,
@@ -358,7 +369,6 @@ class ViewerActivity : Activity(), SurfaceHolder.Callback {
                     ignoreTouchUntilUp = false
                 }
                 MotionEvent.ACTION_CANCEL -> {
-                    removeCallbacks(dragHold)
                     dispatchPointerActions(trackpad.cancel())
                     ignoreTouchUntilUp = false
                 }

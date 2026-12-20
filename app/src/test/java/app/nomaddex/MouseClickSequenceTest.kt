@@ -24,8 +24,9 @@ class MouseClickSequenceTest {
         assertTrue(trackpad.onUp(150).isEmpty())
 
         trackpad.onDown(0f, 0f, 700)
-        events(trackpad.onUp(750))
-        val drag = events(trackpad.onDown(0f, 0f, 800)) +
+        assertTrue(trackpad.onUp(750).isEmpty())
+        trackpad.onDown(0f, 0f, 800)
+        val drag = events(trackpad.beginPrimaryDrag()) +
             events(trackpad.onMove(20f, 0f, 1200, 1920f, 1080f)) +
             events(trackpad.onUp(1250))
         assertEquals(listOf(0, 11, 2, 12, 1), drag.map { it.action })
@@ -38,7 +39,7 @@ class MouseClickSequenceTest {
         val trackpad = TrackpadController(1920, 1080)
         val sequence = MouseClickSequence()
         trackpad.onDown(0f, 0f, 0)
-        val actions = trackpad.onUp(400)
+        val actions = trackpad.beginSecondaryHold() + trackpad.onUp(400)
         val events = actions.flatMap {
             sequence.transition(it.type == PointerAction.Type.DOWN, it.button!!, it.x, it.y, 2)
         }
@@ -130,7 +131,8 @@ class MouseClickSequenceTest {
         val trackpad = TrackpadController(1920, 1080)
         trackpad.movePhysicalPointer(1100, 600)
         trackpad.onDown(30f, 50f, 0)
-        val actions = trackpad.onUp(100)
+        trackpad.onUp(100)
+        val actions = trackpad.confirmSingleTap()
         val sequence = MouseClickSequence()
         val events = actions.flatMap {
             sequence.transition(it.type == PointerAction.Type.DOWN, it.button!!, it.x, it.y, 2)
@@ -145,7 +147,9 @@ class MouseClickSequenceTest {
         val trackpad = TrackpadController(1920, 1080)
         trackpad.onDown(20f, 30f, 0)
         assertTrue(trackpad.onMove(22f, 31f, 40, 1920f, 1080f).isEmpty())
-        assertEquals(listOf(PointerAction.Type.DOWN, PointerAction.Type.UP), trackpad.onUp(250).map { it.type })
+        assertTrue(trackpad.onUp(250).isEmpty())
+        assertEquals(listOf(PointerAction.Type.DOWN, PointerAction.Type.UP),
+            trackpad.confirmSingleTap().map { it.type })
         trackpad.onDown(20f, 30f, 600)
         assertTrue(trackpad.onUp(851).isEmpty())
     }
