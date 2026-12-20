@@ -62,6 +62,11 @@ class TroubleshootingActivity : Activity() {
             PointerSettings.SCROLL_SENSITIVITY,
             "Scroll sensitivity"
         )
+        addGestureControl(content, pointerSettings, PointerSettings.TOUCH_SLOP, "Touch movement threshold", 2, 30, 8)
+        addGestureControl(content, pointerSettings, PointerSettings.TAP_TIMEOUT, "Tap timeout", 100, 400, 250)
+        addGestureControl(content, pointerSettings, PointerSettings.HOLD_TIMEOUT, "Hold timeout", 200, 800, 350)
+        addGestureControl(content, pointerSettings, PointerSettings.DOUBLE_TAP_TIMEOUT, "Second-gesture timeout", 150, 500, 300)
+        addGestureControl(content, pointerSettings, PointerSettings.SCROLL_SLOP, "Scroll movement threshold", 2, 30, 10)
         val savedPorts = getSharedPreferences(PORT_PREFERENCES, MODE_PRIVATE)
         val pairingPort = portInput(
             savedPorts.getInt(MANUAL_PAIRING_PORT, 0),
@@ -167,6 +172,7 @@ class TroubleshootingActivity : Activity() {
         fun updateLabel(amount: Float) {
             value.text = "$label: ${String.format(java.util.Locale.US, "%.2f", amount)}×"
         }
+
         updateLabel(sensitivity)
         parent.addView(value)
         parent.addView(SeekBar(this).apply {
@@ -177,6 +183,40 @@ class TroubleshootingActivity : Activity() {
                     val amount = 0.25f + progress / 40f
                     updateLabel(amount)
                     preferences.edit().putFloat(key, amount).apply()
+                }
+
+                override fun onStartTrackingTouch(seekBar: SeekBar) = Unit
+                override fun onStopTrackingTouch(seekBar: SeekBar) = Unit
+            })
+        })
+    }
+
+    private fun addGestureControl(
+        parent: LinearLayout,
+        preferences: android.content.SharedPreferences,
+        key: String,
+        label: String,
+        minimum: Int,
+        maximum: Int,
+        default: Int
+    ) {
+        val value = preferences.getInt(key, default).coerceIn(minimum, maximum)
+        val text = TextView(this)
+        fun updateLabel(amount: Int) {
+            text.text = "$label: ${amount}${if (key == PointerSettings.TOUCH_SLOP ||
+                key == PointerSettings.SCROLL_SLOP
+            ) " px" else " ms"}"
+        }
+        updateLabel(value)
+        parent.addView(text)
+        parent.addView(SeekBar(this).apply {
+            max = maximum - minimum
+            progress = value - minimum
+            setOnSeekBarChangeListener(object : SeekBar.OnSeekBarChangeListener {
+                override fun onProgressChanged(seekBar: SeekBar, progress: Int, fromUser: Boolean) {
+                    val amount = minimum + progress
+                    updateLabel(amount)
+                    preferences.edit().putInt(key, amount).apply()
                 }
 
                 override fun onStartTrackingTouch(seekBar: SeekBar) = Unit

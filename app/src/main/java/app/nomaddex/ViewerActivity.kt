@@ -80,7 +80,27 @@ class ViewerActivity : Activity(), SurfaceHolder.Callback {
             width,
             height,
             pointerPreferences.getFloat(PointerSettings.POINTER_SENSITIVITY, PointerSettings.DEFAULT_SENSITIVITY),
-            pointerPreferences.getFloat(PointerSettings.SCROLL_SENSITIVITY, PointerSettings.DEFAULT_SENSITIVITY)
+            pointerPreferences.getFloat(PointerSettings.SCROLL_SENSITIVITY, PointerSettings.DEFAULT_SENSITIVITY),
+            pointerPreferences.getInt(
+                PointerSettings.TOUCH_SLOP,
+                PointerSettings.DEFAULT_TOUCH_SLOP.toInt()
+            ).toFloat(),
+            pointerPreferences.getInt(
+                PointerSettings.TAP_TIMEOUT,
+                PointerSettings.DEFAULT_TAP_TIMEOUT_MS.toInt()
+            ).toLong(),
+            pointerPreferences.getInt(
+                PointerSettings.HOLD_TIMEOUT,
+                PointerSettings.DEFAULT_HOLD_TIMEOUT_MS.toInt()
+            ).toLong(),
+            pointerPreferences.getInt(
+                PointerSettings.SCROLL_SLOP,
+                PointerSettings.DEFAULT_SCROLL_SLOP.toInt()
+            ).toFloat(),
+            pointerPreferences.getInt(
+                PointerSettings.DOUBLE_TAP_TIMEOUT,
+                PointerSettings.DEFAULT_DOUBLE_TAP_TIMEOUT_MS.toInt()
+            ).toLong()
         )
         window.addFlags(WindowManager.LayoutParams.FLAG_KEEP_SCREEN_ON)
         window.attributes = window.attributes.apply {
@@ -236,7 +256,12 @@ class ViewerActivity : Activity(), SurfaceHolder.Callback {
 
     private inner class CursorView : View(this@ViewerActivity) {
         private val dragHold = Runnable {
-            dispatchPointerActions(trackpad.onHold(android.os.SystemClock.uptimeMillis()))
+            val actions = trackpad.onHold(android.os.SystemClock.uptimeMillis())
+            AdbDiagnostics.record(
+                this@ViewerActivity,
+                "Trackpad hold timer fired recognized=${actions.map { "${it.type}:${it.button}" }}"
+            )
+            dispatchPointerActions(actions)
         }
         fun resetAfterDisconnect() {
             removeCallbacks(dragHold)
@@ -294,7 +319,7 @@ class ViewerActivity : Activity(), SurfaceHolder.Callback {
                     ignoreTouchUntilUp = false
                     trackpad.onDown(event.x, event.y, event.eventTime)
                     removeCallbacks(dragHold)
-                    postDelayed(dragHold, trackpad.dragHoldDelayMs)
+                    postDelayed(dragHold, trackpad.holdDelayMs)
                 }
                 MotionEvent.ACTION_POINTER_DOWN -> if (event.pointerCount == 2) {
                     removeCallbacks(dragHold)
@@ -315,7 +340,7 @@ class ViewerActivity : Activity(), SurfaceHolder.Callback {
                 MotionEvent.ACTION_POINTER_UP -> {
                     val actions = trackpad.onUp(event.eventTime)
                     AdbDiagnostics.record(this@ViewerActivity,
-                        "Trackpad multi-finger release recognized=${actions.map { it.type }} " +
+                        "Trackpad multi-finger release recognized=${actions.map { "${it.type}:${it.button}" }} " +
                             "cursor=${trackpad.cursorX},${trackpad.cursorY}")
                     dispatchPointerActions(actions)
                     ignoreTouchUntilUp = true
@@ -325,7 +350,7 @@ class ViewerActivity : Activity(), SurfaceHolder.Callback {
                     if (!ignoreTouchUntilUp) {
                         val actions = trackpad.onUp(event.eventTime)
                         AdbDiagnostics.record(this@ViewerActivity,
-                            "Trackpad release recognized=${actions.map { it.type }} " +
+                            "Trackpad release recognized=${actions.map { "${it.type}:${it.button}" }} " +
                                 "cursor=${trackpad.cursorX},${trackpad.cursorY}")
                         dispatchPointerActions(actions)
                     }
@@ -415,7 +440,7 @@ class ViewerActivity : Activity(), SurfaceHolder.Callback {
             PointerAction.Type.SCROLL -> "S ${action.x} ${action.y} ${action.scroll.coerceIn(-30, 30)}"
         }
         if (action.type == PointerAction.Type.DOWN || action.type == PointerAction.Type.UP) {
-            AdbDiagnostics.record(this, "Mouse gesture ${action.type} button=${action.button} " +
+            AdbDiagnostics.record(this, "Mouse gesture recognized type=${action.type} button=${action.button} " +
                 "cursor=${action.x},${action.y} display=$displayId command=$command")
         }
         sendInput(command)

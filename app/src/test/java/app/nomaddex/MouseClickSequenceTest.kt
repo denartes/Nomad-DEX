@@ -18,10 +18,10 @@ class MouseClickSequenceTest {
             }
         }
         trackpad.onDown(0f, 0f, 0)
-        val hover = events(trackpad.onMove(20f, 0f, 500, 1920f, 1080f))
+        val hover = events(trackpad.onMove(20f, 0f, 100, 1920f, 1080f))
         assertEquals(listOf(7), hover.map { it.action })
         assertEquals(listOf(0), hover.map { it.buttonState })
-        assertTrue(trackpad.onUp(600).isEmpty())
+        assertTrue(trackpad.onUp(150).isEmpty())
 
         trackpad.onDown(0f, 0f, 700)
         events(trackpad.onUp(750))
@@ -31,6 +31,20 @@ class MouseClickSequenceTest {
             events(trackpad.onUp(1250))
         assertEquals(listOf(0, 11, 2, 12, 1), drag.map { it.action })
         assertEquals(listOf(1, 1, 1, 0, 0), drag.map { it.buttonState })
+        assertEquals(0, sequence.buttonState)
+    }
+
+    @Test
+    fun stationaryLongPressProducesSecondaryMouseDownAndUpSequence() {
+        val trackpad = TrackpadController(1920, 1080)
+        val sequence = MouseClickSequence()
+        trackpad.onDown(0f, 0f, 0)
+        val actions = trackpad.onUp(400)
+        val events = actions.flatMap {
+            sequence.transition(it.type == PointerAction.Type.DOWN, it.button!!, it.x, it.y, 2)
+        }
+        assertEquals(listOf(0, 11, 12, 1), events.map { it.action })
+        assertEquals(listOf(2, 2, 0, 0), events.map { it.buttonState })
         assertEquals(0, sequence.buttonState)
     }
 
