@@ -10,6 +10,7 @@ import android.os.Bundle
 import android.provider.Settings
 import android.view.Gravity
 import android.widget.Button
+import android.widget.CheckBox
 import android.widget.EditText
 import android.widget.LinearLayout
 import android.widget.ScrollView
@@ -58,12 +59,22 @@ class TroubleshootingActivity : Activity() {
                 )
             }
         })
+        val pointerSettings = getSharedPreferences(PointerSettings.PREFERENCES, MODE_PRIVATE)
+        content.addView(CheckBox(this).apply {
+            text = getString(R.string.experiment_non_focusable)
+            isChecked = pointerSettings.getBoolean(PointerSettings.EXPERIMENT_NON_FOCUSABLE, false)
+            setOnCheckedChangeListener { _, checked ->
+                pointerSettings.edit().putBoolean(PointerSettings.EXPERIMENT_NON_FOCUSABLE, checked).apply()
+            }
+        })
+        content.addView(TextView(this).apply {
+            text = getString(R.string.experiment_non_focusable_warning)
+        })
         content.addView(TextView(this).apply {
             text = diagnostics
             textSize = 15f
             setPadding(0, 20.dp, 0, 20.dp)
         })
-        val pointerSettings = getSharedPreferences(PointerSettings.PREFERENCES, MODE_PRIVATE)
         addSensitivityControl(
             content,
             pointerSettings,

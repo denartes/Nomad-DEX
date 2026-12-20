@@ -220,6 +220,7 @@ object PointerSettings {
     const val PREFERENCES = "pointer_settings"
     const val POINTER_SENSITIVITY = "pointer_sensitivity"
     const val SCROLL_SENSITIVITY = "scroll_sensitivity"
+    const val EXPERIMENT_NON_FOCUSABLE = "experiment_non_focusable"
     const val DEFAULT_SENSITIVITY = 1f
     const val TOUCH_SLOP = "touch_slop"
     const val SCROLL_SLOP = "scroll_slop"

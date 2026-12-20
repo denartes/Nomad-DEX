@@ -114,6 +114,15 @@ to the app recreates the video surface and reconnects the viewer where the
 session and local helper remain available. Stop DeX explicitly to terminate the
 session.
 
+Troubleshooting contains an off-by-default **Experimental: non-focusable touch
+viewer** setting for investigating context-menu dismissal. It takes effect the
+next time the viewer opens and may prevent keyboard or system navigation input
+and affect immersive mode. The experiment collects best-effort window-focus
+snapshots; Android may not expose all display focus fields. Use **Exit
+experiment**, disable the setting in Troubleshooting, and stop and restart the
+session to return to the normal viewer. Review diagnostics before sharing them:
+focus snapshots may include window and application names.
+
 ## Architecture
 
 Nomad DEX uses the WADB Android library to discover and authenticate to the

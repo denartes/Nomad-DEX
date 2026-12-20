@@ -10,6 +10,9 @@
     <string name="save_diagnostics">Save diagnostics</string>
     <string name="diagnostics_saved">Diagnostics saved.</string>
     <string name="diagnostics_save_failed">Could not save diagnostics.</string>
+    <string name="experiment_non_focusable">Experimental: non-focusable touch viewer</string>
+    <string name="experiment_non_focusable_warning">Applies when the viewer next opens. Touch should remain available, but keyboard input, navigation and immersive mode may be affected. Use Exit experiment in the viewer, disable this setting, and restart the session to restore normal behavior.</string>
+    <string name="exit_focus_experiment">Exit experiment</string>
     <string name="pairing_notification_channel">Wireless debugging pairing</string>
     <string name="pairing_notification_title">Pair Nomad DEX with this device</string>
     <string name="pairing_notification_text">Enter the six-digit code from the Wireless debugging dialog.</string>

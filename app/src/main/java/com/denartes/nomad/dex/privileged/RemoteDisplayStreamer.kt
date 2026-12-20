@@ -17,6 +17,10 @@ import java.net.SocketTimeoutException
 import java.security.MessageDigest
 import java.security.SecureRandom
 import java.util.concurrent.atomic.AtomicBoolean
+import java.util.concurrent.ArrayBlockingQueue
+import java.util.concurrent.RejectedExecutionException
+import java.util.concurrent.ThreadPoolExecutor
+import java.util.concurrent.TimeUnit
 
 /**
  * Same-device fallback for the shell/app process boundary: the shell-owned mirrored display is
@@ -113,6 +117,10 @@ internal class RemoteDisplayStreamer(
 
     private fun handleInputClient(socket: Socket) {
         val clientId = "${socket.inetAddress.hostAddress}:${socket.port}"
+        val focusWorker = ThreadPoolExecutor(
+            1, 1, 0, TimeUnit.MILLISECONDS, ArrayBlockingQueue(8),
+            { task -> Thread(task, "NomadDEX-focus-diagnostics").apply { isDaemon = true } }
+        )
         try {
             socket.use {
                 socket.tcpNoDelay = true
@@ -169,6 +177,27 @@ internal class RemoteDisplayStreamer(
                             output.write("${InputServiceProtocol.PONG}\n".toByteArray(Charsets.US_ASCII))
                             output.flush()
                         }
+                    } else if (line.startsWith("F ")) {
+                        val fields = line.split(' ')
+                        if (fields.size != 3 || fields[1] !in listOf("TOUCH", "SECONDARY") ||
+                            fields[2].toLongOrNull() == null
+                        ) {
+                            report("Window focus request rejected")
+                            continue
+                        }
+                        try {
+                            focusWorker.execute {
+                                val started = android.os.SystemClock.uptimeMillis()
+                                val snapshot = runCatching { WindowFocusDiagnostics.snapshot() }
+                                    .getOrElse { listOf("Window focus unavailable: ${it.javaClass.simpleName}") }
+                                report("Window focus snapshot reason=${fields[1]} requested=${fields[2]} " +
+                                    "started=$started completed=${android.os.SystemClock.uptimeMillis()} " +
+                                    "dexDisplay=$displayId")
+                                snapshot.forEach { report("Window focus $it") }
+                            }
+                        } catch (_: RejectedExecutionException) {
+                            report("Window focus snapshot skipped: diagnostic queue full")
+                        }
                     } else {
                         try {
                             inputClients.withActive(socket) { dispatchInput(injector, line) }
@@ -182,6 +211,7 @@ internal class RemoteDisplayStreamer(
         } catch (failure: Throwable) {
             if (!stopped.get()) System.err.println("Nomad DEX input client $clientId failed:\n${failure.stackTraceString()}")
         } finally {
+            focusWorker.shutdownNow()
             inputClients.release(socket)
         }
     }

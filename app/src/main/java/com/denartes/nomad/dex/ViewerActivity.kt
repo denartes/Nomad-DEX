@@ -18,6 +18,7 @@ import android.view.SurfaceHolder
 import android.view.SurfaceView
 import android.view.View
 import android.view.WindowManager
+import android.widget.Button
 import android.widget.FrameLayout
 import com.denartes.nomad.dex.InputServiceProtocol.PING
 import com.denartes.nomad.dex.InputServiceProtocol.PONG
@@ -54,6 +55,8 @@ class ViewerActivity : Activity(), SurfaceHolder.Callback {
         onUnavailable = { command ->
             if (command.startsWith("D ") || command.startsWith("U ") || command.startsWith("B ")) {
                 AdbDiagnostics.record(applicationContext, "Mouse button not sent: input connection unavailable; $command")
+            } else if (command.startsWith("F ")) {
+                AdbDiagnostics.record(applicationContext, "Window focus snapshot not sent: input connection unavailable")
             }
         }
     )
@@ -63,6 +66,7 @@ class ViewerActivity : Activity(), SurfaceHolder.Callback {
     private var ignoreTouchUntilUp = false
     private var doubleTapCandidate = false
     private var physicalButtons = mutableSetOf<MouseButton>()
+    private var focusExperiment = false
 
     override fun onCreate(savedInstanceState: Bundle?) {
         super.onCreate(savedInstanceState)
@@ -79,6 +83,13 @@ class ViewerActivity : Activity(), SurfaceHolder.Callback {
             return
         }
         val pointerPreferences = getSharedPreferences(PointerSettings.PREFERENCES, MODE_PRIVATE)
+        focusExperiment = pointerPreferences.getBoolean(PointerSettings.EXPERIMENT_NON_FOCUSABLE, false)
+        if (focusExperiment) window.addFlags(WindowManager.LayoutParams.FLAG_NOT_FOCUSABLE)
+        AdbDiagnostics.record(
+            this,
+            "Viewer focus experiment=$focusExperiment viewerDisplay=${display?.displayId} dexDisplay=$displayId " +
+                "flags=${window.attributes.flags}"
+        )
         trackpad = TrackpadController(
             width,
             height,
@@ -195,6 +206,16 @@ class ViewerActivity : Activity(), SurfaceHolder.Callback {
             FrameLayout.LayoutParams.MATCH_PARENT,
             FrameLayout.LayoutParams.MATCH_PARENT
         ))
+        if (focusExperiment) {
+            root.addView(Button(this).apply {
+                text = getString(R.string.exit_focus_experiment)
+                setOnClickListener { finish() }
+            }, FrameLayout.LayoutParams(
+                FrameLayout.LayoutParams.WRAP_CONTENT,
+                FrameLayout.LayoutParams.WRAP_CONTENT,
+                Gravity.TOP or Gravity.END
+            ))
+        }
         setContentView(root)
         root.addOnLayoutChangeListener { view, _, _, _, _, _, _, _, _ ->
             if (view.width <= 0 || view.height <= 0) return@addOnLayoutChangeListener
@@ -215,7 +236,11 @@ class ViewerActivity : Activity(), SurfaceHolder.Callback {
     override fun onWindowFocusChanged(hasFocus: Boolean) {
         super.onWindowFocusChanged(hasFocus)
         if (hasFocus) hideSystemBars()
-        AdbDiagnostics.record(this, "Viewer window focus=$hasFocus uptime=${android.os.SystemClock.uptimeMillis()}")
+        AdbDiagnostics.record(
+            this,
+            "Viewer window focus=$hasFocus viewerDisplay=${display?.displayId} dexDisplay=$displayId " +
+                "uptime=${android.os.SystemClock.uptimeMillis()}"
+        )
     }
 
     override fun surfaceCreated(holder: SurfaceHolder) {
@@ -399,6 +424,9 @@ class ViewerActivity : Activity(), SurfaceHolder.Callback {
                     "pointers=${event.pointerCount} downTime=${event.downTime} eventTime=${event.eventTime} " +
                     "x=${event.x} y=${event.y} ignored=$ignoreTouchUntilUp"
             )
+            if (focusExperiment && event.actionMasked == MotionEvent.ACTION_DOWN) {
+                sendInput("F TOUCH ${event.eventTime}")
+            }
             if (ignoreTouchUntilUp && event.actionMasked != MotionEvent.ACTION_UP &&
                 event.actionMasked != MotionEvent.ACTION_CANCEL && event.actionMasked != MotionEvent.ACTION_DOWN
             ) return true
@@ -533,6 +561,9 @@ class ViewerActivity : Activity(), SurfaceHolder.Callback {
                 "cursor=${action.x},${action.y} display=$displayId command=$command")
         }
         sendInput(command)
+        if (focusExperiment && action.type == PointerAction.Type.UP && action.button == MouseButton.SECONDARY) {
+            sendInput("F SECONDARY ${android.os.SystemClock.uptimeMillis()}")
+        }
         if (::cursor.isInitialized) cursor.invalidate()
     }
 
