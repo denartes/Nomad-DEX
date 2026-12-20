@@ -172,19 +172,29 @@ object ShellEntry {
         }
 
         private fun resizeDisplay(id: Int, width: Int, height: Int) {
-            val process = ProcessBuilder("wm", "size", "${width}x$height", "-d", id.toString())
-                .redirectErrorStream(true)
-                .start()
-            check(process.waitFor(5, java.util.concurrent.TimeUnit.SECONDS) && process.exitValue() == 0) {
-                "Android could not change the DeX display resolution."
+            val applied = DisplayResolutionApplier().apply(
+                isApplied = {
+                    val display = displayManager.displays().singleOrNull { it.id == id }
+                    display?.width == width && display.height == height
+                },
+                request = {
+                    val process = ProcessBuilder("wm", "size", "${width}x$height", "-d", id.toString())
+                        .redirectErrorStream(true)
+                        .start()
+                    if (!process.waitFor(5, java.util.concurrent.TimeUnit.SECONDS)) {
+                        process.destroyForcibly()
+                        error("Timed out changing the DeX display resolution.")
+                    }
+                    check(process.exitValue() == 0) {
+                        "Android could not change the DeX display resolution."
+                    }
+                }
+            )
+            check(applied) {
+                val current = displayManager.displays().singleOrNull { it.id == id }
+                "The DeX display $id did not adopt ${width}x$height; " +
+                    "current size is ${current?.width}x${current?.height}."
             }
-            val deadline = System.currentTimeMillis() + 5_000
-            while (System.currentTimeMillis() < deadline) {
-                val display = displayManager.displays().singleOrNull { it.id == id }
-                if (display?.width == width && display.height == height) return
-                Thread.sleep(100)
-            }
-            error("The DeX display did not adopt the requested resolution.")
         }
 
         private fun restoreResolution() {
@@ -192,10 +202,12 @@ object ShellEntry {
             val id = desktopDisplayId
             originalResolution = null
             if (id > 0) runCatching {
-                ProcessBuilder("wm", "size", "${old.first}x${old.second}", "-d", id.toString())
+                val process = ProcessBuilder("wm", "size", "${old.first}x${old.second}", "-d", id.toString())
                     .redirectErrorStream(true)
                     .start()
-                    .waitFor(5, java.util.concurrent.TimeUnit.SECONDS)
+                if (!process.waitFor(5, java.util.concurrent.TimeUnit.SECONDS)) {
+                    process.destroyForcibly()
+                }
             }
         }
     }
