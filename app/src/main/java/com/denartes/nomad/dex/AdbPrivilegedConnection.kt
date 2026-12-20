@@ -248,7 +248,7 @@ class AdbPrivilegedConnection(
 
     fun startSession(width: Int, height: Int): Result<DesktopSession> = runCatching {
         require(width > 0 && height > 0)
-        val response = request("START:$width:$height", 35)
+        val response = request("START:$width:$height", 90)
         val values = response.split('|')
         check(values.size == 3) { "Invalid privileged service response." }
         DesktopSession(values[0].toInt(), values[1].toInt(), values[2].toInt())
