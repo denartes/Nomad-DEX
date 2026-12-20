@@ -1,8 +1,8 @@
-NomadDEX
-Copyright 2026 NomadDEX contributors
+Nomad DEX
+Copyright 2026 Nomad DEX contributors
 
 The loopback RTSP activation mechanism in
-app/src/main/java/app/nomaddex/privileged/LoopbackDexActivator.kt is adapted
+app/src/main/java/com/denartes/nomad/dex/privileged/LoopbackDexActivator.kt is adapted
 from ScrcpyDeX v2.1.1, Copyright 2026 Aureliano Peixoto and ScrcpyDeX
 Contributors, licensed under the Apache License, Version 2.0. The upstream
 project and source are available at
