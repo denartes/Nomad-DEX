@@ -11,6 +11,7 @@ import android.widget.Button
 import android.widget.EditText
 import android.widget.LinearLayout
 import android.widget.ScrollView
+import android.widget.SeekBar
 import android.widget.TextView
 import android.widget.Toast
 
@@ -48,6 +49,19 @@ class TroubleshootingActivity : Activity() {
             textSize = 15f
             setPadding(0, 20.dp, 0, 20.dp)
         })
+        val pointerSettings = getSharedPreferences(PointerSettings.PREFERENCES, MODE_PRIVATE)
+        addSensitivityControl(
+            content,
+            pointerSettings,
+            PointerSettings.POINTER_SENSITIVITY,
+            "Pointer sensitivity"
+        )
+        addSensitivityControl(
+            content,
+            pointerSettings,
+            PointerSettings.SCROLL_SENSITIVITY,
+            "Scroll sensitivity"
+        )
         val savedPorts = getSharedPreferences(PORT_PREFERENCES, MODE_PRIVATE)
         val pairingPort = portInput(
             savedPorts.getInt(MANUAL_PAIRING_PORT, 0),
@@ -139,6 +153,36 @@ class TroubleshootingActivity : Activity() {
         this.hint = if (port == 0) hint else "$hint ($port)"
         if (port != 0) setText(port.toString())
         setSingleLine(true)
+    }
+
+    private fun addSensitivityControl(
+        parent: LinearLayout,
+        preferences: android.content.SharedPreferences,
+        key: String,
+        label: String
+    ) {
+        val sensitivity = preferences.getFloat(key, PointerSettings.DEFAULT_SENSITIVITY)
+            .coerceIn(0.25f, 3f)
+        val value = TextView(this)
+        fun updateLabel(amount: Float) {
+            value.text = "$label: ${String.format(java.util.Locale.US, "%.2f", amount)}×"
+        }
+        updateLabel(sensitivity)
+        parent.addView(value)
+        parent.addView(SeekBar(this).apply {
+            max = 110
+            progress = ((sensitivity - 0.25f) * 40).toInt().coerceIn(0, max)
+            setOnSeekBarChangeListener(object : SeekBar.OnSeekBarChangeListener {
+                override fun onProgressChanged(seekBar: SeekBar, progress: Int, fromUser: Boolean) {
+                    val amount = 0.25f + progress / 40f
+                    updateLabel(amount)
+                    preferences.edit().putFloat(key, amount).apply()
+                }
+
+                override fun onStartTrackingTouch(seekBar: SeekBar) = Unit
+                override fun onStopTrackingTouch(seekBar: SeekBar) = Unit
+            })
+        })
     }
 
     private fun parsePort(value: String): Int? {

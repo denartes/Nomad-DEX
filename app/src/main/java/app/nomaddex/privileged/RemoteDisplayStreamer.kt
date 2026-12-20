@@ -128,18 +128,14 @@ internal class RemoteDisplayStreamer(
         val fields = line.split(' ')
         when (fields.firstOrNull()) {
             "D", "M", "U", "C", "R", "H" -> {
-                require(fields.size in 3..4)
+                require(fields.size == 3)
                 val x = fields[1].toInt()
                 val y = fields[2].toInt()
-                val mouseFlag = fields.getOrNull(3)
-                require(mouseFlag == null || mouseFlag == "0" || mouseFlag == "1")
-                val mouse = mouseFlag == "1"
                 require(x in 0 until width && y in 0 until height)
                 val action = when (fields[0]) {
                     "D" -> MediaMotion.ACTION_DOWN
                     "M" -> MediaMotion.ACTION_MOVE
-                    "U" -> MediaMotion.ACTION_UP
-                    "C" -> MediaMotion.ACTION_CANCEL
+                    "U", "C" -> MediaMotion.ACTION_UP
                     "H" -> MediaMotion.ACTION_HOVER_MOVE
                     else -> MediaMotion.ACTION_DOWN
                 }
@@ -147,8 +143,24 @@ internal class RemoteDisplayStreamer(
                     injector.pointer(action, x, y, secondary = true)
                     injector.pointer(MediaMotion.ACTION_UP, x, y, secondary = true)
                 } else {
-                    injector.pointer(action, x, y, mouse = mouse || fields[0] == "H")
+                    injector.pointer(action, x, y)
                 }
+            }
+            "B" -> {
+                require(fields.size == 5)
+                val x = fields[1].toInt()
+                val y = fields[2].toInt()
+                val button = fields[3].toInt()
+                val pressed = fields[4].toInt()
+                require(x in 0 until width && y in 0 until height)
+                require(button == 1 || button == 2)
+                require(pressed == 0 || pressed == 1)
+                injector.pointer(
+                    if (pressed == 1) MediaMotion.ACTION_BUTTON_PRESS else MediaMotion.ACTION_BUTTON_RELEASE,
+                    x,
+                    y,
+                    secondary = button == 2
+                )
             }
             "K" -> {
                 require(fields.size == 3)
@@ -162,7 +174,7 @@ internal class RemoteDisplayStreamer(
                 val x = fields[1].toInt()
                 val y = fields[2].toInt()
                 val amount = fields[3].toInt()
-                require(x in 0 until width && y in 0 until height && amount in -10..10 && amount != 0)
+                require(x in 0 until width && y in 0 until height && amount in -30..30 && amount != 0)
                 injector.scroll(x, y, amount.toFloat())
             }
             else -> error("Unsupported input event.")
@@ -175,6 +187,8 @@ internal class RemoteDisplayStreamer(
         const val ACTION_MOVE = 2
         const val ACTION_CANCEL = 3
         const val ACTION_HOVER_MOVE = 7
+        const val ACTION_BUTTON_PRESS = 11
+        const val ACTION_BUTTON_RELEASE = 12
     }
 
     private fun stream() {

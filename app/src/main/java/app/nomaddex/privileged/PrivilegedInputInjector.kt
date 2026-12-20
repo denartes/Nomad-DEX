@@ -4,13 +4,15 @@ import android.os.SystemClock
 import android.view.InputDevice
 import android.view.KeyEvent
 import android.view.MotionEvent
+import app.nomaddex.MouseButton
+import app.nomaddex.MouseButtonState
 import java.lang.reflect.Method
 
 internal class PrivilegedInputInjector(private val displayId: Int) {
     private val inputManager: Any
     private val inject: Method
     private var touchDownTime = 0L
-    private var primaryMouseButtonDown = false
+    private val mouseButtonState = MouseButtonState()
 
     init {
         val type = Class.forName("android.hardware.input.InputManager")
@@ -23,39 +25,29 @@ internal class PrivilegedInputInjector(private val displayId: Int) {
         ).apply { isAccessible = true }
     }
 
-    fun pointer(action: Int, x: Int, y: Int, secondary: Boolean = false, mouse: Boolean = false) {
+    fun pointer(action: Int, x: Int, y: Int, secondary: Boolean = false) {
         require(x >= 0 && y >= 0)
         val now = SystemClock.uptimeMillis()
-        if (action == MotionEvent.ACTION_DOWN) touchDownTime = now
-        val event = MotionEvent.obtain(
+        val down = action == MotionEvent.ACTION_DOWN || action == MotionEvent.ACTION_BUTTON_PRESS
+        val up = action == MotionEvent.ACTION_UP || action == MotionEvent.ACTION_BUTTON_RELEASE
+        if (down && touchDownTime == 0L) touchDownTime = now
+        val button = if (secondary) MouseButton.SECONDARY else MouseButton.PRIMARY
+        if (down) mouseButtonState.press(button)
+        if (up) mouseButtonState.release(button)
+        val event = motionEvent(
             if (touchDownTime == 0L) now else touchDownTime,
             now,
             action,
-            x.toFloat(),
-            y.toFloat(),
-            0
+            x,
+            y,
+            mouseButtonState.mask
         )
         try {
-            event.source = if (secondary || mouse) InputDevice.SOURCE_MOUSE else InputDevice.SOURCE_TOUCHSCREEN
             setDisplayId(event)
-            if (mouse && action == MotionEvent.ACTION_DOWN) primaryMouseButtonDown = true
-            if (mouse && action == MotionEvent.ACTION_UP) primaryMouseButtonDown = false
-            val buttonState = when {
-                secondary && action == MotionEvent.ACTION_DOWN -> MotionEvent.BUTTON_SECONDARY
-                mouse && primaryMouseButtonDown -> MotionEvent.BUTTON_PRIMARY
-                else -> 0
-            }
-            if (buttonState != 0) {
-                runCatching {
-                    MotionEvent::class.java.getDeclaredMethod("setButtonState", Int::class.javaPrimitiveType)
-                        .apply { isAccessible = true }
-                        .invoke(event, buttonState)
-                }
-            }
             inject.invoke(inputManager, event, 0)
         } finally {
             event.recycle()
-            if (action == MotionEvent.ACTION_UP || action == MotionEvent.ACTION_CANCEL) touchDownTime = 0
+            if (up && mouseButtonState.mask == 0) touchDownTime = 0
         }
     }
 
@@ -70,15 +62,19 @@ internal class PrivilegedInputInjector(private val displayId: Int) {
     fun scroll(x: Int, y: Int, vertical: Float) {
         require(x >= 0 && y >= 0)
         val now = SystemClock.uptimeMillis()
-        val event = MotionEvent.obtain(now, now, MotionEvent.ACTION_SCROLL, x.toFloat(), y.toFloat(), 0)
+        val coords = pointerCoords(x.toFloat(), y.toFloat()).apply {
+            setAxisValue(MotionEvent.AXIS_VSCROLL, vertical)
+        }
+        val event = MotionEvent.obtain(
+            now, now, MotionEvent.ACTION_SCROLL, 1,
+            arrayOf(MotionEvent.PointerProperties().apply {
+                id = 0
+                toolType = MotionEvent.TOOL_TYPE_MOUSE
+            }),
+            arrayOf(coords), 0, 0, 1f, 1f, 0, 0, InputDevice.SOURCE_MOUSE, 0
+        )
         try {
-            event.source = InputDevice.SOURCE_MOUSE
             setDisplayId(event)
-            MotionEvent::class.java.getDeclaredMethod(
-                "setAxisValue",
-                Int::class.javaPrimitiveType,
-                Float::class.javaPrimitiveType
-            ).apply { isAccessible = true }.invoke(event, MotionEvent.AXIS_VSCROLL, vertical)
             inject.invoke(inputManager, event, 0)
         } finally {
             event.recycle()
@@ -88,5 +84,39 @@ internal class PrivilegedInputInjector(private val displayId: Int) {
     private fun setDisplayId(event: android.view.InputEvent) {
         event.javaClass.getMethod("setDisplayId", Int::class.javaPrimitiveType)
             .invoke(event, displayId)
+    }
+
+    private fun motionEvent(
+        downTime: Long,
+        eventTime: Long,
+        action: Int,
+        x: Int,
+        y: Int,
+        buttonState: Int
+    ): MotionEvent = MotionEvent.obtain(
+        downTime,
+        eventTime,
+        action,
+        1,
+        arrayOf(MotionEvent.PointerProperties().apply {
+            id = 0
+            toolType = MotionEvent.TOOL_TYPE_MOUSE
+        }),
+        arrayOf(pointerCoords(x.toFloat(), y.toFloat())),
+        0,
+        buttonState,
+        1f,
+        1f,
+        0,
+        0,
+        InputDevice.SOURCE_MOUSE,
+        0
+    )
+
+    private fun pointerCoords(x: Float, y: Float) = MotionEvent.PointerCoords().apply {
+        this.x = x
+        this.y = y
+        pressure = 1f
+        size = 1f
     }
 }

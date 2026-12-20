@@ -36,13 +36,12 @@ class ViewerActivity : Activity(), SurfaceHolder.Callback {
     private var streamThread: Thread? = null
     private var streamSocket: Socket? = null
     private val stopped = AtomicBoolean(false)
-    private var inputSocket: Socket? = null
+    @Volatile private var inputSocket: Socket? = null
     private val inputLock = Any()
     private lateinit var cursor: CursorView
-    private var twoFingerGesture = false
-    private var twoFingerScrolled = false
-    private var rightClickPointer = false
-    private var lastGestureY = 0f
+    private lateinit var trackpad: TrackpadController
+    private var ignoreTouchUntilUp = false
+    private var physicalButtons = mutableSetOf<MouseButton>()
 
     override fun onCreate(savedInstanceState: Bundle?) {
         super.onCreate(savedInstanceState)
@@ -58,6 +57,13 @@ class ViewerActivity : Activity(), SurfaceHolder.Callback {
             finish()
             return
         }
+        val pointerPreferences = getSharedPreferences(PointerSettings.PREFERENCES, MODE_PRIVATE)
+        trackpad = TrackpadController(
+            width,
+            height,
+            pointerPreferences.getFloat(PointerSettings.POINTER_SENSITIVITY, PointerSettings.DEFAULT_SENSITIVITY),
+            pointerPreferences.getFloat(PointerSettings.SCROLL_SENSITIVITY, PointerSettings.DEFAULT_SENSITIVITY)
+        )
         window.addFlags(WindowManager.LayoutParams.FLAG_KEEP_SCREEN_ON)
         window.attributes = window.attributes.apply {
             layoutInDisplayCutoutMode = WindowManager.LayoutParams.LAYOUT_IN_DISPLAY_CUTOUT_MODE_SHORT_EDGES
@@ -136,6 +142,7 @@ class ViewerActivity : Activity(), SurfaceHolder.Callback {
                 flush()
             }
             inputSocket = socket
+            sendInput("H ${width / 2} ${height / 2}")
         } catch (_: Exception) {
             runOnUiThread {
                 android.widget.Toast.makeText(this, "Desktop input connection failed.", android.widget.Toast.LENGTH_LONG).show()
@@ -164,10 +171,6 @@ class ViewerActivity : Activity(), SurfaceHolder.Callback {
             style = Paint.Style.FILL
             setShadowLayer(5f, 1f, 1f, Color.BLACK)
         }
-        private var cursorX = 0f
-        private var cursorY = 0f
-        private var visible = false
-
         init {
             setLayerType(LAYER_TYPE_SOFTWARE, null)
             isFocusable = true
@@ -176,7 +179,11 @@ class ViewerActivity : Activity(), SurfaceHolder.Callback {
 
         override fun onDraw(canvas: Canvas) {
             super.onDraw(canvas)
-            if (!visible) return
+            val scale = minOf(width.toFloat() / this@ViewerActivity.width, height.toFloat() / this@ViewerActivity.height)
+            val left = (width - this@ViewerActivity.width * scale) / 2f
+            val top = (height - this@ViewerActivity.height * scale) / 2f
+            val cursorX = left + trackpad.cursorX * scale
+            val cursorY = top + trackpad.cursorY * scale
             canvas.drawCircle(cursorX, cursorY, 8f, paint)
             val arrow = Path().apply {
                 moveTo(cursorX, cursorY)
@@ -192,79 +199,120 @@ class ViewerActivity : Activity(), SurfaceHolder.Callback {
         }
 
         override fun onHoverEvent(event: MotionEvent): Boolean {
-            cursorX = event.x
-            cursorY = event.y
-            visible = true
-            invalidate()
             val (x, y) = mapToDesktop(event.x, event.y, width.toFloat(), height.toFloat())
+            trackpad.movePhysicalPointer(x, y)
+            invalidate()
             sendInput("H $x $y")
             return true
         }
 
         override fun onTouchEvent(event: MotionEvent): Boolean {
-            cursorX = event.x
-            cursorY = event.y
-            visible = true
-            invalidate()
-            val (x, y) = mapToDesktop(event.x, event.y, width.toFloat(), height.toFloat())
+            if (event.isFromSource(InputDevice.SOURCE_MOUSE)) return handlePhysicalMouse(event)
+            if (ignoreTouchUntilUp && event.actionMasked != MotionEvent.ACTION_UP) return true
             when (event.actionMasked) {
                 MotionEvent.ACTION_DOWN -> {
-                    if (event.isFromSource(InputDevice.SOURCE_MOUSE) &&
-                        event.buttonState and MotionEvent.BUTTON_SECONDARY != 0
-                    ) {
-                        rightClickPointer = true
-                        sendInput("R $x $y")
-                    } else {
-                        rightClickPointer = false
-                        sendInput("D $x $y ${if (event.isFromSource(InputDevice.SOURCE_MOUSE)) 1 else 0}")
-                    }
+                    ignoreTouchUntilUp = false
+                    trackpad.onDown(event.x, event.y, event.eventTime)
                 }
                 MotionEvent.ACTION_POINTER_DOWN -> if (event.pointerCount == 2) {
-                    twoFingerGesture = true
-                    twoFingerScrolled = false
-                    lastGestureY = (event.getY(0) + event.getY(1)) / 2f
-                    sendInput("C $x $y")
+                    val actions = trackpad.onSecondFingerDown(
+                        (event.getY(0) + event.getY(1)) / 2f,
+                        event.eventTime
+                    )
+                    dispatchPointerActions(actions)
                 }
-                MotionEvent.ACTION_MOVE -> if (twoFingerGesture && event.pointerCount >= 2) {
+                MotionEvent.ACTION_MOVE -> if (event.pointerCount >= 2) {
                     val centerY = (event.getY(0) + event.getY(1)) / 2f
-                    val delta = centerY - lastGestureY
-                    if (kotlin.math.abs(delta) >= 8f) {
-                        sendInput("S $x $y ${if (delta < 0) 1 else -1}")
-                        twoFingerScrolled = true
-                        lastGestureY = centerY
-                    }
+                    dispatchPointerActions(trackpad.onTwoFingerMove(centerY))
                 } else {
-                    sendInput("M $x $y ${if (event.isFromSource(InputDevice.SOURCE_MOUSE)) 1 else 0}")
+                    dispatchPointerActions(
+                        trackpad.onMove(event.x, event.y, event.eventTime, this.width.toFloat(), this.height.toFloat())
+                    )
                 }
-                MotionEvent.ACTION_POINTER_UP -> if (twoFingerGesture) {
-                    if (!twoFingerScrolled) sendInput("R $x $y")
+                MotionEvent.ACTION_POINTER_UP -> {
+                    dispatchPointerActions(trackpad.onUp(event.eventTime))
+                    ignoreTouchUntilUp = true
                 }
                 MotionEvent.ACTION_UP -> {
-                    if (!twoFingerGesture && !rightClickPointer) {
-                        sendInput("U $x $y ${if (event.isFromSource(InputDevice.SOURCE_MOUSE)) 1 else 0}")
+                    if (!ignoreTouchUntilUp) {
+                        dispatchPointerActions(trackpad.onUp(event.eventTime))
                     }
-                    twoFingerGesture = false
-                    twoFingerScrolled = false
-                    rightClickPointer = false
+                    ignoreTouchUntilUp = false
                 }
                 MotionEvent.ACTION_CANCEL -> {
-                    sendInput("C $x $y")
-                    twoFingerGesture = false
-                    twoFingerScrolled = false
+                    dispatchPointerActions(trackpad.cancel())
+                    ignoreTouchUntilUp = false
                 }
             }
+            invalidate()
             return true
         }
 
         override fun onGenericMotionEvent(event: MotionEvent): Boolean {
+            if (event.isFromSource(InputDevice.SOURCE_MOUSE) &&
+                event.actionMasked in MotionEvent.ACTION_BUTTON_PRESS..MotionEvent.ACTION_BUTTON_RELEASE
+            ) {
+                return handlePhysicalMouse(event)
+            }
             if (event.action == MotionEvent.ACTION_SCROLL) {
                 val (x, y) = mapToDesktop(event.x, event.y, width.toFloat(), height.toFloat())
-                val amount = -event.getAxisValue(MotionEvent.AXIS_VSCROLL).toInt()
-                if (amount != 0) sendInput("S $x $y ${amount.coerceIn(-10, 10)}")
+                trackpad.movePhysicalPointer(x, y)
+                val amount = (-event.getAxisValue(MotionEvent.AXIS_VSCROLL) * trackpad.scrollSensitivity).toInt()
+                    .coerceIn(-30, 30)
+                if (amount != 0) sendInput("S $x $y $amount")
+                invalidate()
                 return true
             }
             return super.onGenericMotionEvent(event)
         }
+
+        private fun handlePhysicalMouse(event: MotionEvent): Boolean {
+            val (x, y) = mapToDesktop(event.x, event.y, width.toFloat(), height.toFloat())
+            trackpad.movePhysicalPointer(x, y)
+            when (event.actionMasked) {
+                MotionEvent.ACTION_DOWN, MotionEvent.ACTION_BUTTON_PRESS -> {
+                    val button = physicalButtonFor(event, pressed = true)
+                    physicalButtons += button
+                    dispatchPointerAction(trackpad.physicalButton(true, button))
+                }
+                MotionEvent.ACTION_UP, MotionEvent.ACTION_BUTTON_RELEASE -> {
+                    val button = physicalButtonFor(event, pressed = false)
+                    if (physicalButtons.remove(button)) dispatchPointerAction(trackpad.physicalButton(false, button))
+                }
+                MotionEvent.ACTION_MOVE -> sendInput("M $x $y")
+            }
+            invalidate()
+            return true
+        }
+
+        private fun physicalButtonFor(event: MotionEvent, pressed: Boolean): MouseButton {
+            if (event.actionButton == MotionEvent.BUTTON_SECONDARY ||
+                event.buttonState and MotionEvent.BUTTON_SECONDARY != 0 && pressed
+            ) return MouseButton.SECONDARY
+            if (event.actionButton == MotionEvent.BUTTON_PRIMARY ||
+                event.buttonState and MotionEvent.BUTTON_PRIMARY != 0 && pressed
+            ) return MouseButton.PRIMARY
+            return if (!pressed && MouseButton.SECONDARY in physicalButtons) {
+                MouseButton.SECONDARY
+            } else MouseButton.PRIMARY
+        }
+    }
+
+    private fun dispatchPointerActions(actions: List<PointerAction>) = actions.forEach(::dispatchPointerAction)
+
+    private fun dispatchPointerAction(action: PointerAction) {
+        val command = when (action.type) {
+            PointerAction.Type.MOVE -> "M ${action.x} ${action.y}"
+            PointerAction.Type.DOWN -> if (action.button == MouseButton.SECONDARY) {
+                "B ${action.x} ${action.y} 2 1"
+            } else "D ${action.x} ${action.y}"
+            PointerAction.Type.UP -> if (action.button == MouseButton.SECONDARY) {
+                "B ${action.x} ${action.y} 2 0"
+            } else "U ${action.x} ${action.y}"
+            PointerAction.Type.SCROLL -> "S ${action.x} ${action.y} ${action.scroll.coerceIn(-30, 30)}"
+        }
+        sendInput(command)
+        if (::cursor.isInitialized) cursor.invalidate()
     }
 
     private fun decodeStream(surface: Surface) {
