@@ -11,10 +11,13 @@
     <string name="diagnostics_saved">Diagnostics saved.</string>
     <string name="diagnostics_save_failed">Could not save diagnostics.</string>
     <string name="experiment_non_focusable">Experimental: non-focusable touch viewer</string>
-    <string name="experiment_non_focusable_warning">Applies when the viewer next opens. Touch should remain available, but keyboard input, navigation and immersive mode may be affected. Use Exit experiment in the viewer, disable this setting, and restart the session to restore normal behavior.</string>
+    <string name="experiment_non_focusable_warning">Applies when the viewer next opens. This working reference can affect desktop previews. Touch should remain available, but keyboard input, navigation and immersive mode may be affected. Use Exit experiment in the viewer, disable this setting, and restart the session to restore normal behavior.</string>
     <string name="experiment_composition_diagnostics">Experimental: display composition diagnostics</string>
     <string name="experiment_composition_diagnostics_warning">Applies when the viewer next opens. Collects focus, SurfaceFlinger layer and video-frame snapshots during trackpad use. Enable this separately to compare normal and non-focusable viewer modes. Review application and window names before sharing.</string>
     <string name="exit_focus_experiment">Exit experiment</string>
+    <string name="experiment_touch_only_window">Experimental: separate non-focusable touch layer</string>
+    <string name="experiment_touch_only_window_warning">Alternative to the non-focusable viewer reference. The viewer stays focusable for keyboard input; trackpad and mouse touch events are handled by a separate transparent, non-focusable window. Applies when the viewer next opens. Disable it and restart the session to return to normal behavior.</string>
+    <string name="touch_only_input_unavailable">Touch-only input window unavailable. Viewer is using standard input.</string>
     <string name="pairing_notification_channel">Wireless debugging pairing</string>
     <string name="pairing_notification_title">Pair Nomad DEX with this device</string>
     <string name="pairing_notification_text">Enter the six-digit code from the Wireless debugging dialog.</string>

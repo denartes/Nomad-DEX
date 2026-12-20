@@ -117,20 +117,27 @@ session.
 Troubleshooting contains an off-by-default **Experimental: non-focusable touch
 viewer** setting for investigating context-menu dismissal. It takes effect the
 next time the viewer opens and may prevent keyboard or system navigation input
-and affect immersive mode. Separately enable **Experimental: display
-composition diagnostics** to collect best-effort window-focus,
-SurfaceFlinger layer-name/composition-state, and video-frame snapshots during trackpad use. This
-option takes effect when the viewer next opens and works in either focus mode,
-so normal and non-focusable behavior can be compared. Layer names are sampled
-while the cursor moves (at most once every three seconds) and compared with the
-first snapshot to highlight changes; Android may not expose all
-display composition details. These snapshots may include application and
-window names. Use **Exit
-experiment**, disable **Experimental: non-focusable touch viewer** in
-Troubleshooting, and stop and restart the session to return to the normal
-viewer. Turn off composition diagnostics when the comparison is complete.
-Review diagnostics before sharing them: focus and layer snapshots may include
-window and application names.
+and affect immersive mode or desktop previews. The alternative **Experimental:
+separate non-focusable touch layer** keeps the ViewerActivity window focusable
+and forwards touchscreen, mouse, and scroll input through a transparent,
+touchable application-panel window that cannot take focus. The two focus
+experiments are mutually exclusive. The alternative leaves the existing
+keyboard forwarding handler on the focusable viewer window while testing
+whether trackpad touches can avoid taking DeX focus.
+
+Separately enable **Experimental: display composition diagnostics** to collect
+best-effort window-focus, SurfaceFlinger layer-name/composition-state, and
+video-frame snapshots during trackpad use. This option takes effect when the
+viewer next opens and works in either focus mode, so normal and non-focusable
+behavior can be compared. Layer names are sampled while the cursor moves (at
+most once every three seconds) and compared with the first snapshot to
+highlight changes; Android may not expose all display composition details.
+These snapshots may include application and window names. Use **Exit
+experiment**, disable the selected focus experiment in Troubleshooting, and
+stop and restart the session to return to the normal viewer. Turn off
+composition diagnostics when the comparison is complete. Review diagnostics
+before sharing them: focus and layer snapshots may include window and
+application names.
 
 ## Architecture
 

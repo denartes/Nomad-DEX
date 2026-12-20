@@ -5,6 +5,7 @@ import android.graphics.Color
 import android.graphics.Canvas
 import android.graphics.Paint
 import android.graphics.Path
+import android.graphics.PixelFormat
 import android.media.MediaCodec
 import android.media.MediaFormat
 import android.os.Bundle
@@ -67,8 +68,10 @@ class ViewerActivity : Activity(), SurfaceHolder.Callback {
     private var doubleTapCandidate = false
     private var physicalButtons = mutableSetOf<MouseButton>()
     private var focusExperiment = false
+    private var touchOnlyWindowExperiment = false
     private var compositionDiagnosticsEnabled = false
     private var lastCompositionSnapshotAt = 0L
+    private var touchInputWindow: View? = null
 
     override fun onCreate(savedInstanceState: Bundle?) {
         super.onCreate(savedInstanceState)
@@ -85,7 +88,12 @@ class ViewerActivity : Activity(), SurfaceHolder.Callback {
             return
         }
         val pointerPreferences = getSharedPreferences(PointerSettings.PREFERENCES, MODE_PRIVATE)
-        focusExperiment = pointerPreferences.getBoolean(PointerSettings.EXPERIMENT_NON_FOCUSABLE, false)
+        touchOnlyWindowExperiment = pointerPreferences.getBoolean(
+            PointerSettings.EXPERIMENT_TOUCH_ONLY_WINDOW,
+            false
+        )
+        focusExperiment = pointerPreferences.getBoolean(PointerSettings.EXPERIMENT_NON_FOCUSABLE, false) &&
+            !touchOnlyWindowExperiment
         compositionDiagnosticsEnabled = pointerPreferences.getBoolean(
             PointerSettings.EXPERIMENT_COMPOSITION_DIAGNOSTICS,
             false
@@ -93,7 +101,8 @@ class ViewerActivity : Activity(), SurfaceHolder.Callback {
         if (focusExperiment) window.addFlags(WindowManager.LayoutParams.FLAG_NOT_FOCUSABLE)
         AdbDiagnostics.record(
             this,
-            "Viewer focus experiment=$focusExperiment compositionDiagnostics=$compositionDiagnosticsEnabled " +
+            "Viewer focus experiment=$focusExperiment touchOnlyWindowExperiment=$touchOnlyWindowExperiment " +
+                "compositionDiagnostics=$compositionDiagnosticsEnabled " +
                 "viewerDisplay=${display?.displayId} dexDisplay=$displayId " +
                 "flags=${window.attributes.flags}"
         )
@@ -224,6 +233,20 @@ class ViewerActivity : Activity(), SurfaceHolder.Callback {
             ))
         }
         setContentView(root)
+        if (touchOnlyWindowExperiment) {
+            root.addOnAttachStateChangeListener(object : View.OnAttachStateChangeListener {
+                override fun onViewAttachedToWindow(view: View) {
+                    view.removeOnAttachStateChangeListener(this)
+                    view.post {
+                        if (!isFinishing && !isDestroyed && touchInputWindow == null) {
+                            attachTouchOnlyInputWindow()
+                        }
+                    }
+                }
+
+                override fun onViewDetachedFromWindow(view: View) = Unit
+            })
+        }
         root.addOnLayoutChangeListener { view, _, _, _, _, _, _, _, _ ->
             if (view.width <= 0 || view.height <= 0) return@addOnLayoutChangeListener
             val scale = minOf(view.width.toFloat() / width, view.height.toFloat() / height)
@@ -268,6 +291,8 @@ class ViewerActivity : Activity(), SurfaceHolder.Callback {
 
     override fun onDestroy() {
         inputStopped.set(true)
+        touchInputWindow?.let { runCatching { windowManager.removeView(it) } }
+        touchInputWindow = null
         stopStream()
         inputWriter.close()
         inputThread?.interrupt()
@@ -366,6 +391,71 @@ class ViewerActivity : Activity(), SurfaceHolder.Callback {
             "GestureDetector $name action=${event.action} pointers=${event.pointerCount} " +
                 "downTime=${event.downTime} eventTime=${event.eventTime}"
         )
+    }
+
+    private fun attachTouchOnlyInputWindow() {
+        val input = object : View(this) {
+            override fun onTouchEvent(event: MotionEvent): Boolean = cursor.onTouchEvent(event)
+            override fun onHoverEvent(event: MotionEvent): Boolean = cursor.onHoverEvent(event)
+            override fun onGenericMotionEvent(event: MotionEvent): Boolean =
+                cursor.onGenericMotionEvent(event)
+
+            override fun onWindowFocusChanged(hasFocus: Boolean) {
+                super.onWindowFocusChanged(hasFocus)
+                AdbDiagnostics.record(
+                    this@ViewerActivity,
+                    "Touch-only input window focus=$hasFocus viewerDisplay=${display?.displayId} dexDisplay=$displayId " +
+                        "uptime=${android.os.SystemClock.uptimeMillis()}"
+                )
+            }
+        }
+        val overlay = FrameLayout(this).apply {
+            addView(input, FrameLayout.LayoutParams(
+                FrameLayout.LayoutParams.MATCH_PARENT,
+                FrameLayout.LayoutParams.MATCH_PARENT
+            ))
+            addView(Button(this@ViewerActivity).apply {
+                text = getString(R.string.exit_focus_experiment)
+                isFocusable = false
+                isFocusableInTouchMode = false
+                setOnClickListener { finish() }
+            }, FrameLayout.LayoutParams(
+                FrameLayout.LayoutParams.WRAP_CONTENT,
+                FrameLayout.LayoutParams.WRAP_CONTENT,
+                Gravity.TOP or Gravity.END
+            ))
+        }
+        val params = WindowManager.LayoutParams(
+            WindowManager.LayoutParams.MATCH_PARENT,
+            WindowManager.LayoutParams.MATCH_PARENT,
+            WindowManager.LayoutParams.TYPE_APPLICATION_PANEL,
+            WindowManager.LayoutParams.FLAG_NOT_FOCUSABLE or
+                WindowManager.LayoutParams.FLAG_NOT_TOUCH_MODAL,
+            PixelFormat.TRANSLUCENT
+        ).apply {
+            gravity = Gravity.TOP or Gravity.START
+            token = window.decorView.windowToken
+            title = "Nomad DEX touch-only input"
+        }
+        try {
+            windowManager.addView(overlay, params)
+            touchInputWindow = overlay
+            AdbDiagnostics.record(
+                this,
+                "Touch-only input window attached flags=${params.flags} type=${params.type} " +
+                    "viewerWindowFlags=${window.attributes.flags} viewerDisplay=${display?.displayId} dexDisplay=$displayId"
+            )
+        } catch (failure: Throwable) {
+            AdbDiagnostics.record(
+                this,
+                "Touch-only input window attach failed ${failure.javaClass.simpleName}: ${failure.message}"
+            )
+            android.widget.Toast.makeText(
+                this,
+                R.string.touch_only_input_unavailable,
+                android.widget.Toast.LENGTH_LONG
+            ).show()
+        }
     }
 
     private fun mapToDesktop(x: Float, y: Float, viewWidth: Float, viewHeight: Float): Pair<Int, Int> {

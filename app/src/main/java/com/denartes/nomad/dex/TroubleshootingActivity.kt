@@ -62,13 +62,42 @@ class TroubleshootingActivity : Activity() {
         val pointerSettings = getSharedPreferences(PointerSettings.PREFERENCES, MODE_PRIVATE)
         content.addView(CheckBox(this).apply {
             text = getString(R.string.experiment_non_focusable)
-            isChecked = pointerSettings.getBoolean(PointerSettings.EXPERIMENT_NON_FOCUSABLE, false)
+            isChecked = pointerSettings.getBoolean(PointerSettings.EXPERIMENT_NON_FOCUSABLE, false) &&
+                !pointerSettings.getBoolean(PointerSettings.EXPERIMENT_TOUCH_ONLY_WINDOW, false)
             setOnCheckedChangeListener { _, checked ->
-                pointerSettings.edit().putBoolean(PointerSettings.EXPERIMENT_NON_FOCUSABLE, checked).apply()
+                pointerSettings.edit()
+                    .putBoolean(PointerSettings.EXPERIMENT_NON_FOCUSABLE, checked)
+                    .putBoolean(
+                        PointerSettings.EXPERIMENT_TOUCH_ONLY_WINDOW,
+                        if (checked) false else pointerSettings.getBoolean(
+                            PointerSettings.EXPERIMENT_TOUCH_ONLY_WINDOW,
+                            false
+                        )
+                    )
+                    .apply()
             }
         })
         content.addView(TextView(this).apply {
             text = getString(R.string.experiment_non_focusable_warning)
+        })
+        content.addView(CheckBox(this).apply {
+            text = getString(R.string.experiment_touch_only_window)
+            isChecked = pointerSettings.getBoolean(PointerSettings.EXPERIMENT_TOUCH_ONLY_WINDOW, false)
+            setOnCheckedChangeListener { _, checked ->
+                pointerSettings.edit()
+                    .putBoolean(PointerSettings.EXPERIMENT_TOUCH_ONLY_WINDOW, checked)
+                    .putBoolean(
+                        PointerSettings.EXPERIMENT_NON_FOCUSABLE,
+                        if (checked) false else pointerSettings.getBoolean(
+                            PointerSettings.EXPERIMENT_NON_FOCUSABLE,
+                            false
+                        )
+                    )
+                    .apply()
+            }
+        })
+        content.addView(TextView(this).apply {
+            text = getString(R.string.experiment_touch_only_window_warning)
         })
         content.addView(CheckBox(this).apply {
             text = getString(R.string.experiment_composition_diagnostics)
