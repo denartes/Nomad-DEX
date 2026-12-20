@@ -297,6 +297,7 @@ class AdbPrivilegedConnection(
 
     @Synchronized
     private fun ensureConnected(endpoint: AdbEndpoint) {
+        check(!closed.get()) { "NomadDEX's ADB connection is closed." }
         if (terminal != null) return
         val adb = connectToShell(endpoint)
         val interactive = adb.openTerminal()
@@ -404,13 +405,24 @@ class AdbPrivilegedConnection(
 
     override fun close() {
         if (!closed.compareAndSet(false, true)) return
-        runCatching { terminal?.sendLine("0:QUIT") }
-        runCatching { terminal?.close() }
-        runCatching { session?.close() }
-        runCatching { pairingDiscovery?.close() }
-        runCatching { connectionDiscovery?.close() }
         worker.shutdownNow()
         failPending("NomadDEX ADB connection was closed.")
+        Thread({
+            val (oldTerminal, oldSession) = synchronized(this) {
+                (terminal to session).also {
+                    terminal = null
+                    session = null
+                }
+            }
+            runCatching { oldTerminal?.sendLine("0:QUIT") }
+            runCatching { oldTerminal?.close() }
+            runCatching { oldSession?.close() }
+            runCatching { pairingDiscovery?.close() }
+            runCatching { connectionDiscovery?.close() }
+        }, "NomadDEX-ADB-close").apply {
+            isDaemon = true
+            start()
+        }
     }
 
     data class DesktopSession(val displayId: Int, val width: Int, val height: Int)

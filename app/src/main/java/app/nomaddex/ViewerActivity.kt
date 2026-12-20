@@ -39,14 +39,23 @@ class ViewerActivity : Activity(), SurfaceHolder.Callback {
     private var port = 0
     private var inputPort = 0
     private var token = ""
-    private var streamThread: Thread? = null
-    private var streamSocket: Socket? = null
-    private val stopped = AtomicBoolean(false)
-    @Volatile private var inputSocket: Socket? = null
-    private val inputLock = Any()
+    private class VideoStream {
+        val stopped = AtomicBoolean(false)
+        @Volatile var socket: Socket? = null
+        var thread: Thread? = null
+    }
+    private var stream: VideoStream? = null
     private val inputStopped = AtomicBoolean(false)
     private val inputScheduler = Executors.newSingleThreadScheduledExecutor()
     @Volatile private var inputThread: Thread? = null
+    private val inputWriter = InputCommandWriter(
+        onFailure = { AdbDiagnostics.record(applicationContext, it) },
+        onUnavailable = { command ->
+            if (command.startsWith("D ") || command.startsWith("U ") || command.startsWith("B ")) {
+                AdbDiagnostics.record(applicationContext, "Mouse button not sent: input connection unavailable; $command")
+            }
+        }
+    )
     private lateinit var cursor: CursorView
     private lateinit var trackpad: TrackpadController
     private var ignoreTouchUntilUp = false
@@ -111,8 +120,10 @@ class ViewerActivity : Activity(), SurfaceHolder.Callback {
     }
 
     override fun surfaceCreated(holder: SurfaceHolder) {
-        stopped.set(false)
-        streamThread = Thread({ decodeStream(holder.surface) }, "NomadDEX-video-decoder").apply {
+        stopStream()
+        val next = VideoStream()
+        stream = next
+        next.thread = Thread({ decodeStream(holder.surface, next) }, "NomadDEX-video-decoder").apply {
             isDaemon = true
             start()
         }
@@ -127,7 +138,8 @@ class ViewerActivity : Activity(), SurfaceHolder.Callback {
     override fun onDestroy() {
         inputStopped.set(true)
         stopStream()
-        synchronized(inputLock) { runCatching { inputSocket?.close() } }
+        inputWriter.close()
+        inputThread?.interrupt()
         inputScheduler.shutdownNow()
         window.clearFlags(WindowManager.LayoutParams.FLAG_KEEP_SCREEN_ON)
         super.onDestroy()
@@ -166,7 +178,7 @@ class ViewerActivity : Activity(), SurfaceHolder.Callback {
                 check(InputServiceProtocol.isReady(readiness, displayId)) {
                     "Input service readiness failed: ${readiness ?: "server closed before READY"}"
                 }
-                synchronized(inputLock) { inputSocket = socket }
+                if (!inputWriter.attach(socket)) return
                 AdbDiagnostics.record(applicationContext, "Input service READY for display=$displayId")
                 retryDelayMs = 500L
                 sendInput("H ${width / 2} ${height / 2}")
@@ -191,9 +203,7 @@ class ViewerActivity : Activity(), SurfaceHolder.Callback {
                         applicationContext,
                         "Input client disconnected: ${failure.javaClass.simpleName}: ${failure.message}"
                     )
-                    synchronized(inputLock) {
-                        if (inputSocket === socket) inputSocket = null
-                    }
+                    socket?.let(inputWriter::detach)
                     runCatching { socket?.close() }
                     try {
                         Thread.sleep(retryDelayMs)
@@ -204,36 +214,14 @@ class ViewerActivity : Activity(), SurfaceHolder.Callback {
                 }
             } finally {
                 heartbeat?.cancel(true)
-                synchronized(inputLock) {
-                    if (inputSocket === socket) inputSocket = null
-                }
+                socket?.let(inputWriter::detach)
                 runCatching { socket?.close() }
             }
         }
     }
 
     private fun sendInput(command: String) {
-        synchronized(inputLock) {
-            runCatching {
-                val output = inputSocket?.getOutputStream()
-                if (output == null) {
-                    if (command.startsWith("D ") || command.startsWith("U ") || command.startsWith("B ")) {
-                        AdbDiagnostics.record(this, "Mouse button not sent: input connection unavailable; $command")
-                    }
-                    return
-                }
-                output.write((command + "\n").toByteArray(Charsets.US_ASCII))
-                output.flush()
-            }.onFailure {
-                val failedSocket = inputSocket
-                inputSocket = null
-                runCatching { failedSocket?.close() }
-                AdbDiagnostics.record(
-                    this,
-                    "Input socket write failed; closed unhealthy connection: ${it.javaClass.simpleName}: ${it.message}"
-                )
-            }
-        }
+        inputWriter.send(command)
     }
 
     private fun mapToDesktop(x: Float, y: Float, viewWidth: Float, viewHeight: Float): Pair<Int, Int> {
@@ -406,11 +394,12 @@ class ViewerActivity : Activity(), SurfaceHolder.Callback {
         if (::cursor.isInitialized) cursor.invalidate()
     }
 
-    private fun decodeStream(surface: Surface) {
+    private fun decodeStream(surface: Surface, stream: VideoStream) {
         var decoder: MediaCodec? = null
+        val socket = Socket()
         try {
-            val socket = Socket()
-            streamSocket = socket
+            stream.socket = socket
+            if (stream.stopped.get()) return
             socket.connect(java.net.InetSocketAddress(InetAddress.getByAddress(byteArrayOf(127, 0, 0, 1)), port), 5_000)
             socket.tcpNoDelay = true
             DataOutputStream(socket.getOutputStream()).apply {
@@ -418,7 +407,7 @@ class ViewerActivity : Activity(), SurfaceHolder.Callback {
                 flush()
             }
             val input = DataInputStream(socket.getInputStream())
-            while (!stopped.get()) {
+            while (!stream.stopped.get()) {
                 when (val type = input.readInt()) {
                     1 -> {
                         val streamWidth = input.readInt()
@@ -459,18 +448,20 @@ class ViewerActivity : Activity(), SurfaceHolder.Callback {
                 }
             }
         } catch (failure: Exception) {
-            if (!stopped.get()) runOnUiThread {
-                android.widget.Toast.makeText(
-                    this,
-                    "DeX viewer disconnected: ${failure.message ?: "connection lost"}",
-                    android.widget.Toast.LENGTH_LONG
-                ).show()
-                finish()
+            if (!stream.stopped.get()) runOnUiThread {
+                if (!stream.stopped.get()) {
+                    android.widget.Toast.makeText(
+                        this,
+                        "DeX viewer disconnected: ${failure.message ?: "connection lost"}",
+                        android.widget.Toast.LENGTH_LONG
+                    ).show()
+                    finish()
+                }
             }
         } finally {
             runCatching { decoder?.stop() }
             runCatching { decoder?.release() }
-            runCatching { streamSocket?.close() }
+            runCatching { socket.close() }
         }
     }
 
@@ -484,11 +475,17 @@ class ViewerActivity : Activity(), SurfaceHolder.Callback {
     }
 
     private fun stopStream() {
-        if (!stopped.compareAndSet(false, true)) return
-        runCatching { streamSocket?.close() }
-        streamThread?.interrupt()
-        streamThread = null
-        streamSocket = null
+        val current = stream ?: return
+        if (!current.stopped.compareAndSet(false, true)) return
+        stream = null
+        val socket = current.socket
+        current.thread?.interrupt()
+        if (socket != null) {
+            Thread({ runCatching { socket.close() } }, "NomadDEX-video-close").apply {
+                isDaemon = true
+                start()
+            }
+        }
     }
 
     @Suppress("DEPRECATION")

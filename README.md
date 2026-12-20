@@ -44,7 +44,9 @@ on Samsung hardware. The stream previously stopped its encoder and input listene
 the video client disconnected, closing the input socket as a side effect. Video clients
 now reconnect independently; the authenticated input listener stays alive until an explicit
 stream/session stop and accepts replacement clients. Input clients require a display-specific
-`READY` handshake and maintain a ping/pong heartbeat. Troubleshooting records shell
+`READY` handshake and maintain a ping/pong heartbeat. Input commands are queued in order
+for background socket writes; a queue overflow closes the connection and is reported in
+Troubleshooting rather than blocking the UI. Troubleshooting also records shell
 `app_process` stdout/stderr, exception details, and exit status. Relative pointer movement
 is unchanged by the input-connection changes.
 
