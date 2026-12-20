@@ -18,11 +18,17 @@ import android.view.SurfaceView
 import android.view.View
 import android.view.WindowManager
 import android.widget.FrameLayout
+import app.nomaddex.InputServiceProtocol.PING
+import app.nomaddex.InputServiceProtocol.PONG
 import java.io.DataInputStream
 import java.io.DataOutputStream
 import java.net.InetAddress
 import java.net.Socket
+import java.net.SocketTimeoutException
 import java.nio.ByteBuffer
+import java.util.concurrent.Executors
+import java.util.concurrent.ScheduledFuture
+import java.util.concurrent.TimeUnit
 import java.util.concurrent.atomic.AtomicBoolean
 
 class ViewerActivity : Activity(), SurfaceHolder.Callback {
@@ -38,6 +44,9 @@ class ViewerActivity : Activity(), SurfaceHolder.Callback {
     private val stopped = AtomicBoolean(false)
     @Volatile private var inputSocket: Socket? = null
     private val inputLock = Any()
+    private val inputStopped = AtomicBoolean(false)
+    private val inputScheduler = Executors.newSingleThreadScheduledExecutor()
+    @Volatile private var inputThread: Thread? = null
     private lateinit var cursor: CursorView
     private lateinit var trackpad: TrackpadController
     private var ignoreTouchUntilUp = false
@@ -87,7 +96,7 @@ class ViewerActivity : Activity(), SurfaceHolder.Callback {
                 (width * scale).toInt(), (height * scale).toInt(), Gravity.CENTER
             )
         }
-        Thread(::connectInput, "NomadDEX-input-client").apply { isDaemon = true; start() }
+        inputThread = Thread(::connectInput, "NomadDEX-input-client").apply { isDaemon = true; start() }
         hideSystemBars()
     }
 
@@ -116,8 +125,10 @@ class ViewerActivity : Activity(), SurfaceHolder.Callback {
     }
 
     override fun onDestroy() {
+        inputStopped.set(true)
         stopStream()
-        runCatching { inputSocket?.close() }
+        synchronized(inputLock) { runCatching { inputSocket?.close() } }
+        inputScheduler.shutdownNow()
         window.clearFlags(WindowManager.LayoutParams.FLAG_KEEP_SCREEN_ON)
         super.onDestroy()
     }
@@ -134,31 +145,69 @@ class ViewerActivity : Activity(), SurfaceHolder.Callback {
     }
 
     private fun connectInput() {
-        try {
-            val socket = Socket(InetAddress.getByAddress(byteArrayOf(127, 0, 0, 1)), inputPort)
-            socket.tcpNoDelay = true
-            socket.getOutputStream().apply {
-                write((token + "\n").toByteArray(Charsets.US_ASCII))
-                flush()
-            }
-            inputSocket = socket
-            sendInput("H ${width / 2} ${height / 2}")
+        var retryDelayMs = 500L
+        while (!inputStopped.get() && !isFinishing && !isDestroyed) {
+            var socket: Socket? = null
+            var heartbeat: ScheduledFuture<*>? = null
             try {
-                socket.getInputStream().bufferedReader(Charsets.UTF_8).useLines { lines ->
-                    lines.forEach { message ->
-                        AdbDiagnostics.record(applicationContext, message.take(1100))
+                socket = Socket().apply {
+                    connect(
+                        java.net.InetSocketAddress(InetAddress.getByAddress(byteArrayOf(127, 0, 0, 1)), inputPort),
+                        3_000
+                    )
+                    soTimeout = 5_000
+                    tcpNoDelay = true
+                }
+                val output = socket.getOutputStream()
+                output.write((token + "\n").toByteArray(Charsets.US_ASCII))
+                output.flush()
+                val reader = socket.getInputStream().bufferedReader(Charsets.UTF_8)
+                val readiness = reader.readLine()
+                check(InputServiceProtocol.isReady(readiness, displayId)) {
+                    "Input service readiness failed: ${readiness ?: "server closed before READY"}"
+                }
+                synchronized(inputLock) { inputSocket = socket }
+                AdbDiagnostics.record(applicationContext, "Input service READY for display=$displayId")
+                retryDelayMs = 500L
+                sendInput("H ${width / 2} ${height / 2}")
+                heartbeat = inputScheduler.scheduleAtFixedRate({
+                    if (!inputStopped.get()) sendInput(PING)
+                }, 1, 1, TimeUnit.SECONDS)
+                while (!inputStopped.get() && !socket.isClosed) {
+                    val message = try {
+                        reader.readLine()
+                    } catch (_: SocketTimeoutException) {
+                        error("Input service heartbeat timed out.")
+                    } ?: error("Input service closed the connection.")
+                    if (message == PONG) continue
+                    AdbDiagnostics.record(applicationContext, message)
+                    if (message.startsWith("INPUT: Input service stopped") ||
+                        message.startsWith("INPUT: Input injector initialization failed")
+                    ) error(message)
+                }
+            } catch (failure: Exception) {
+                if (!inputStopped.get()) {
+                    AdbDiagnostics.record(
+                        applicationContext,
+                        "Input client disconnected: ${failure.javaClass.simpleName}: ${failure.message}"
+                    )
+                    synchronized(inputLock) {
+                        if (inputSocket === socket) inputSocket = null
                     }
+                    runCatching { socket?.close() }
+                    try {
+                        Thread.sleep(retryDelayMs)
+                    } catch (_: InterruptedException) {
+                        if (inputStopped.get()) return
+                    }
+                    retryDelayMs = (retryDelayMs * 2).coerceAtMost(5_000)
                 }
             } finally {
+                heartbeat?.cancel(true)
                 synchronized(inputLock) {
                     if (inputSocket === socket) inputSocket = null
-                    runCatching { socket.close() }
                 }
-            }
-        } catch (_: Exception) {
-            synchronized(inputLock) { inputSocket = null }
-            runOnUiThread {
-                android.widget.Toast.makeText(this, "Desktop input connection failed.", android.widget.Toast.LENGTH_LONG).show()
+                runCatching { socket?.close() }
             }
         }
     }
@@ -179,7 +228,10 @@ class ViewerActivity : Activity(), SurfaceHolder.Callback {
                 val failedSocket = inputSocket
                 inputSocket = null
                 runCatching { failedSocket?.close() }
-                AdbDiagnostics.record(this, "Input connection closed; stopped sending events: ${it.message}")
+                AdbDiagnostics.record(
+                    this,
+                    "Input socket write failed; closed unhealthy connection: ${it.javaClass.simpleName}: ${it.message}"
+                )
             }
         }
     }

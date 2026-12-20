@@ -3,6 +3,8 @@ package app.nomaddex.privileged
 import android.os.Build
 import app.nomaddex.DisplayDiscovery
 import java.io.BufferedReader
+import java.io.PrintWriter
+import java.io.StringWriter
 import java.io.InputStreamReader
 
 /**
@@ -21,42 +23,55 @@ object ShellEntry {
                 "Samsung Wireless DeX APIs are not present on this firmware."
             }
             ShellDexService()
-        } catch (failure: Exception) {
-            respond("READY", "ERROR", failure.message ?: "Shell service initialization failed.")
-            return
+        } catch (failure: Throwable) {
+            System.err.println(stackTrace(failure))
+            respond("READY", "ERROR", diagnostic(failure))
+            throw failure
         }
         respond("READY", "OK", "Shell service ready.")
         val input = BufferedReader(InputStreamReader(System.`in`, Charsets.UTF_8))
-        while (true) {
-            val line = input.readLine() ?: break
-            val id = line.substringBefore(':').toLongOrNull() ?: continue
-            val operation = line.substringAfter(':', "")
-            try {
-                val command = operation.split(':')
-                val result = when (command.first()) {
-                    "START" -> service.start(
-                        command.getOrNull(1)?.toIntOrNull() ?: 0,
-                        command.getOrNull(2)?.toIntOrNull() ?: 0
-                    )
-                    "STOP" -> {
-                        service.stop()
-                        "stopped"
+        try {
+            while (true) {
+                val line = input.readLine() ?: break
+                val id = line.substringBefore(':').toLongOrNull() ?: continue
+                val operation = line.substringAfter(':', "")
+                try {
+                    val command = operation.split(':')
+                    val result = when (command.first()) {
+                        "START" -> service.start(
+                            command.getOrNull(1)?.toIntOrNull() ?: 0,
+                            command.getOrNull(2)?.toIntOrNull() ?: 0
+                        )
+                        "STOP" -> {
+                            service.stop()
+                            "stopped"
+                        }
+                        "STREAM" -> service.startStream()
+                        "LIST" -> service.list()
+                        "QUIT" -> {
+                            service.stop()
+                            respond(id, "OK", "stopped")
+                            return
+                        }
+                        else -> error("Unsupported privileged operation.")
                     }
-                    "STREAM" -> service.startStream()
-                    "LIST" -> service.list()
-                    "QUIT" -> {
-                        service.stop()
-                        respond(id, "OK", "stopped")
-                        return
-                    }
-                    else -> error("Unsupported privileged operation.")
+                    respond(id, "OK", result)
+                } catch (failure: Throwable) {
+                    System.err.println("NomadDEX request $operation failed:\n${stackTrace(failure)}")
+                    respond(id, "ERROR", diagnostic(failure))
                 }
-                respond(id, "OK", result)
-            } catch (failure: Exception) {
-                respond(id, "ERROR", failure.message ?: "Privileged operation failed.")
+            }
+        } catch (failure: Throwable) {
+            System.err.println("NomadDEX shell protocol failed:\n${stackTrace(failure)}")
+            throw failure
+        } finally {
+            try {
+                service.stop()
+            } catch (failure: Throwable) {
+                System.err.println("NomadDEX service shutdown failed:\n${stackTrace(failure)}")
+                throw failure
             }
         }
-        service.stop()
     }
 
     private fun respond(id: Long, status: String, message: String) {
@@ -68,6 +83,15 @@ object ShellEntry {
         println("NOMADDEX:$id:$status:$safeMessage")
         System.out.flush()
     }
+
+    private fun diagnostic(failure: Throwable): String =
+        generateSequence(failure) { it.cause }
+            .mapNotNull { it.message?.takeIf(String::isNotBlank) }
+            .joinToString(" <- ")
+            .ifBlank { failure.javaClass.name }
+
+    private fun stackTrace(failure: Throwable): String =
+        StringWriter().also { writer -> failure.printStackTrace(PrintWriter(writer)) }.toString()
 
     private class ShellDexService {
         private val displayManager = SamsungDisplayManager()

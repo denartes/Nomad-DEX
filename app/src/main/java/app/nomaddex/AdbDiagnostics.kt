@@ -7,7 +7,7 @@ import java.util.Locale
 
 object AdbDiagnostics {
     private const val PREFERENCES = "adb_diagnostics"
-    private const val MAX_EVENTS = 40
+    private const val MAX_EVENTS = 200
 
     @Synchronized
     fun record(context: Context, message: String) {

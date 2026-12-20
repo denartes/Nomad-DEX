@@ -40,7 +40,13 @@ Troubleshooting's recent diagnostics include recognized mouse gestures, cursor c
 and shell-side button injection results (source, display ID, action, action button,
 button state, and Android acceptance). A successful injection result is not proof that
 a DeX application handled the click; verify primary click, right-click, and dragging
-on Samsung hardware. Relative pointer movement is unchanged by the button-injection fix.
+on Samsung hardware. The stream previously stopped its encoder and input listener whenever
+the video client disconnected, closing the input socket as a side effect. Video clients
+now reconnect independently; the authenticated input listener stays alive until an explicit
+stream/session stop and accepts replacement clients. Input clients require a display-specific
+`READY` handshake and maintain a ping/pong heartbeat. Troubleshooting records shell
+`app_process` stdout/stderr, exception details, and exit status. Relative pointer movement
+is unchanged by the input-connection changes.
 
 - Fresh install, integrated Wireless debugging pairing, reconnection, and repeated Start/Stop.
 - Samsung Wireless DeX activation on Galaxy S25 / Android 15 / One UI 7.

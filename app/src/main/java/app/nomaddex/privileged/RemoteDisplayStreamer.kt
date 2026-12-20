@@ -5,6 +5,7 @@ import android.media.MediaCodecInfo
 import android.media.MediaFormat
 import android.view.Surface
 import android.hardware.display.VirtualDisplay
+import app.nomaddex.InputServiceProtocol
 import java.io.BufferedReader
 import java.io.DataOutputStream
 import java.io.InputStreamReader
@@ -12,6 +13,7 @@ import java.net.InetAddress
 import java.net.ServerSocket
 import java.net.Socket
 import java.net.SocketException
+import java.net.SocketTimeoutException
 import java.security.MessageDigest
 import java.security.SecureRandom
 import java.util.concurrent.atomic.AtomicBoolean
@@ -33,10 +35,11 @@ internal class RemoteDisplayStreamer(
     val port: Int get() = server.localPort
     val inputPort: Int get() = controlServer.localPort
     private val stopped = AtomicBoolean(false)
-    @Volatile private var inputSocket: Socket? = null
+    private val inputClients = InputClientRegistry()
     private val codec: MediaCodec
     private var inputSurface: Surface? = null
     private var mirror: VirtualDisplay? = null
+    @Volatile private var outputFormat: MediaFormat? = null
 
     init {
         require(displayId > 0 && width > 0 && height > 0)
@@ -73,7 +76,7 @@ internal class RemoteDisplayStreamer(
         if (!stopped.compareAndSet(false, true)) return
         runCatching { server.close() }
         runCatching { controlServer.close() }
-        runCatching { inputSocket?.close() }
+        inputClients.close()
         runCatching { mirror?.release() }
         mirror = null
         runCatching { inputSurface?.release() }
@@ -83,8 +86,36 @@ internal class RemoteDisplayStreamer(
 
     private fun receiveInput() {
         try {
-            controlServer.accept().use { socket ->
-                inputSocket = socket
+            while (!stopped.get()) {
+                val socket = try {
+                    controlServer.accept()
+                } catch (failure: SocketException) {
+                    if (!stopped.get()) throw failure
+                    return
+                }
+                Thread({
+                    handleInputClient(socket)
+                }, "NomadDEX-input-client").apply {
+                    isDaemon = true
+                    start()
+                }
+            }
+        } catch (failure: SocketException) {
+            if (!stopped.get()) {
+                System.err.println(
+                    "NomadDEX input listener socket exception: ${failure.message}\n${failure.stackTraceString()}"
+                )
+            }
+        } catch (failure: Throwable) {
+            if (!stopped.get()) System.err.println("NomadDEX input listener failed:\n${failure.stackTraceString()}")
+        }
+    }
+
+    private fun handleInputClient(socket: Socket) {
+        val clientId = "${socket.inetAddress.hostAddress}:${socket.port}"
+        try {
+            socket.use {
+                socket.tcpNoDelay = true
                 socket.soTimeout = 5_000
                 val reader = BufferedReader(InputStreamReader(socket.getInputStream(), Charsets.US_ASCII))
                 val suppliedToken = readBoundedLine(reader, 64)
@@ -92,40 +123,68 @@ internal class RemoteDisplayStreamer(
                         token.toByteArray(Charsets.US_ASCII),
                         suppliedToken?.toByteArray(Charsets.US_ASCII) ?: byteArrayOf()
                     )
-                ) return
-                socket.soTimeout = 0
-                val diagnostics = DataOutputStream(socket.getOutputStream())
-                fun report(message: String) {
-                    System.err.println(message)
-                    diagnostics.write(
-                        ("INPUT: " + message.replace('\n', ' ').replace('\r', ' ').take(1024) + "\n")
-                            .toByteArray(Charsets.UTF_8)
-                    )
-                    diagnostics.flush()
+                ) {
+                    System.err.println("NomadDEX input rejected unauthenticated client $clientId.")
+                    return
                 }
-                try {
-                    val injector = PrivilegedInputInjector(displayId, ::report)
-                    report("Input service ready for display=$displayId")
-                    while (!stopped.get()) {
-                        val line = readBoundedLine(reader, 128) ?: return
-                        runCatching { dispatchInput(injector, line) }
-                            .onFailure { report("Input rejected: ${it.cause?.message ?: it.message}") }
+                val output = DataOutputStream(socket.getOutputStream())
+                inputClients.replace(socket)
+                fun report(message: String) {
+                    message.lines().forEach { detail ->
+                        val line = "INPUT: " + detail.replace('\r', ' ')
+                        System.err.println(line)
+                        synchronized(output) {
+                            output.write((line + "\n").toByteArray(Charsets.UTF_8))
+                            output.flush()
+                        }
                     }
-                } catch (failure: Exception) {
-                    runCatching {
-                        report("Input service stopped: ${failure.cause?.message ?: failure.message}")
+                }
+                val injector = try {
+                    PrivilegedInputInjector(displayId, ::report)
+                } catch (failure: Throwable) {
+                    report("Input injector initialization failed: ${failure.stackTraceString()}")
+                    return
+                }
+                synchronized(output) {
+                    output.write("${InputServiceProtocol.ready(displayId)}\n".toByteArray(Charsets.US_ASCII))
+                    output.flush()
+                }
+                socket.soTimeout = 10_000
+                System.err.println("NomadDEX input client ready id=$clientId display=$displayId.")
+                while (!stopped.get() && !socket.isClosed && inputClients.isActive(socket)) {
+                    val line = try {
+                        readBoundedLine(reader, 128)
+                    } catch (_: SocketTimeoutException) {
+                        report("Input health timeout for $clientId; closing idle client.")
+                        return
                     }
-                    throw failure
+                    if (line == null) {
+                        System.err.println("NomadDEX input client $clientId disconnected cleanly (EOF).")
+                        return
+                    }
+                    if (line == InputServiceProtocol.PING) {
+                        synchronized(output) {
+                            output.write("${InputServiceProtocol.PONG}\n".toByteArray(Charsets.US_ASCII))
+                            output.flush()
+                        }
+                    } else {
+                        try {
+                            dispatchInput(injector, line)
+                        } catch (failure: Throwable) {
+                            report("Input command '$line' failed: ${failure.stackTraceString()}")
+                        }
+                    }
                 }
             }
-        } catch (_: SocketException) {
-            if (!stopped.get()) System.err.println("NomadDEX input connection ended.")
-        } catch (failure: Exception) {
-            if (!stopped.get()) System.err.println("NomadDEX input receiver failed: ${failure.message}")
+        } catch (failure: Throwable) {
+            if (!stopped.get()) System.err.println("NomadDEX input client $clientId failed:\n${failure.stackTraceString()}")
         } finally {
-            inputSocket = null
+            inputClients.release(socket)
         }
     }
+
+    private fun Throwable.stackTraceString(): String =
+        java.io.StringWriter().also { printStackTrace(java.io.PrintWriter(it)) }.toString()
 
     private fun readBoundedLine(reader: BufferedReader, maxLength: Int): String? {
         val line = StringBuilder()
@@ -210,22 +269,40 @@ internal class RemoteDisplayStreamer(
     }
 
     private fun stream() {
-        try {
-            server.soTimeout = 30_000
-            server.accept().use { socket ->
-                socket.tcpNoDelay = true
-                val tokenLine = BufferedReader(InputStreamReader(socket.getInputStream(), Charsets.US_ASCII)).readLine()
-                if (!MessageDigest.isEqual(token.toByteArray(Charsets.US_ASCII), tokenLine?.toByteArray(Charsets.US_ASCII) ?: byteArrayOf())) {
-                    return
+        while (!stopped.get()) {
+            try {
+                server.soTimeout = 30_000
+                server.accept().use { socket ->
+                    socket.soTimeout = 5_000
+                    socket.tcpNoDelay = true
+                    val tokenLine = readBoundedLine(
+                        BufferedReader(InputStreamReader(socket.getInputStream(), Charsets.US_ASCII)),
+                        64
+                    )
+                    if (!MessageDigest.isEqual(
+                            token.toByteArray(Charsets.US_ASCII),
+                            tokenLine?.toByteArray(Charsets.US_ASCII) ?: byteArrayOf()
+                        )
+                    ) {
+                        System.err.println("NomadDEX rejected unauthenticated video client.")
+                        return@use
+                    }
+                    socket.soTimeout = 0
+                    val output = DataOutputStream(socket.getOutputStream())
+                    outputFormat?.let { sendCodecConfig(output, it) }
+                    encode(output)
                 }
-                socket.soTimeout = 0
-                val output = DataOutputStream(socket.getOutputStream())
-                encode(output)
+            } catch (_: SocketTimeoutException) {
+                if (!stopped.get()) System.err.println("NomadDEX video stream idle; still accepting clients.")
+            } catch (failure: SocketException) {
+                if (!stopped.get()) {
+                    System.err.println("NomadDEX video client disconnected: ${failure.message}")
+                }
+            } catch (failure: Throwable) {
+                if (!stopped.get()) {
+                    System.err.println("NomadDEX video client failed:\n${failure.stackTraceString()}")
+                }
             }
-        } catch (_: Exception) {
-            if (!stopped.get()) System.err.println("NomadDEX video stream ended.")
-        } finally {
-            stop()
         }
     }
 
@@ -236,6 +313,7 @@ internal class RemoteDisplayStreamer(
                 MediaCodec.INFO_TRY_AGAIN_LATER -> Unit
                 MediaCodec.INFO_OUTPUT_FORMAT_CHANGED -> {
                     val format = codec.outputFormat
+                    outputFormat = format
                     sendCodecConfig(output, format)
                 }
                 else -> if (index >= 0) {
@@ -245,15 +323,17 @@ internal class RemoteDisplayStreamer(
                         buffer.limit(info.offset + info.size)
                         val bytes = ByteArray(info.size)
                         buffer.get(bytes)
+                        codec.releaseOutputBuffer(index, false)
                         output.writeInt(0)
                         output.writeInt(info.flags)
                         output.writeLong(info.presentationTimeUs)
                         output.writeInt(bytes.size)
                         output.write(bytes)
                         output.flush()
+                    } else {
+                        codec.releaseOutputBuffer(index, false)
                     }
                     val end = info.flags and MediaCodec.BUFFER_FLAG_END_OF_STREAM != 0
-                    codec.releaseOutputBuffer(index, false)
                     if (end) return
                 }
             }
@@ -274,4 +354,5 @@ internal class RemoteDisplayStreamer(
         config.forEach { bytes -> output.writeInt(bytes.size); output.write(bytes) }
         output.flush()
     }
+
 }

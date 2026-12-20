@@ -27,6 +27,7 @@ class AdbPrivilegedConnection(
     private val pending = mutableMapOf<Long, CompletableFuture<String>>()
     private val requestLock = Any()
     @Volatile private var serviceReady = CompletableFuture<Unit>()
+    @Volatile private var shellProcessExitCode: Int? = null
     @Volatile private var session: WadbSession? = null
     @Volatile private var terminal: WadbTerminal? = null
     @Volatile var pairingPort: Int? = null
@@ -300,16 +301,33 @@ class AdbPrivilegedConnection(
         val adb = connectToShell(endpoint)
         val interactive = adb.openTerminal()
         serviceReady = CompletableFuture()
+        shellProcessExitCode = null
         session = adb
         terminal = interactive
         Thread({
-            var shellEndMessage = "ADB shell connection ended."
+            var shellEndMessage = "ADB shell connection ended before app_process exit status was received."
             try {
                 BufferedReader(InputStreamReader(interactive.output, Charsets.UTF_8)).useLines { lines ->
-                    lines.forEach { line -> receiveLine(line.trimEnd('\r')) }
+                    lines.forEach { line ->
+                        val outputLine = line.trimEnd('\r')
+                        if (outputLine.startsWith("NOMADDEX_PROCESS_EXIT:")) {
+                            shellProcessExitCode = outputLine.substringAfter(':').toIntOrNull()
+                            val exitMessage =
+                                "Shell app_process exited with code=${shellProcessExitCode ?: "unparseable"}"
+                            AdbDiagnostics.record(
+                                appContext,
+                                exitMessage
+                            )
+                            throw IllegalStateException(exitMessage)
+                        } else {
+                            receiveLine(outputLine)
+                        }
+                    }
                 }
             } catch (failure: Exception) {
-                shellEndMessage = "ADB shell connection ended: ${failure.message ?: "connection lost"}"
+                shellEndMessage = "ADB shell connection ended: ${failure.javaClass.simpleName}: " +
+                    "${failure.message ?: "no detail"}; app_process exit=${shellProcessExitCode ?: "unknown"}"
+                AdbDiagnostics.record(appContext, shellEndMessage)
             } finally {
                 onStatus(shellEndMessage)
                 serviceReady.completeExceptionally(IllegalStateException("ADB shell service exited."))
@@ -330,7 +348,8 @@ class AdbPrivilegedConnection(
         val apkPath = appContext.applicationInfo.sourceDir
         val quotedPath = "'" + apkPath.replace("'", "'\\''") + "'"
         interactive.sendLine(
-            "CLASSPATH=$quotedPath app_process /system/bin app.nomaddex.privileged.ShellEntry"
+            "CLASSPATH=$quotedPath app_process /system/bin app.nomaddex.privileged.ShellEntry 2>&1; " +
+                "code=\$?; echo NOMADDEX_PROCESS_EXIT:\$code"
         )
         try {
             serviceReady.get(15, TimeUnit.SECONDS)
@@ -358,8 +377,11 @@ class AdbPrivilegedConnection(
     }
 
     private fun receiveLine(line: String) {
+        if (line.isNotBlank()) AdbDiagnostics.record(appContext, "Shell app_process output (stdout/stderr): $line")
         val prefix = "NOMADDEX:"
-        if (!line.startsWith(prefix)) return
+        if (!line.startsWith(prefix)) {
+            return
+        }
         val parts = line.split(':', limit = 4)
         if (parts.size < 4) return
         if (parts[1] == "READY") {
