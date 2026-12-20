@@ -67,7 +67,6 @@ class TrackpadController(
     private var accumulatedScroll = 0f
     private var scrollRemainder = 0f
     private var lastTapUpTime: Long? = null
-    private var dragCandidate = false
 
     val holdDelayMs: Long get() = longPressTimeoutMs
 
@@ -75,19 +74,20 @@ class TrackpadController(
         require(desktopWidth > 0 && desktopHeight > 0)
     }
 
-    fun onDown(x: Float, y: Float, timeMs: Long) {
+    fun onDown(x: Float, y: Float, timeMs: Long): List<PointerAction> {
+        val secondTap = lastTapUpTime?.let { timeMs >= it && timeMs - it <= doubleTapTimeoutMs } == true
         touching = true
         multiTouch = false
-        dragging = false
-        heldButton = null
+        dragging = secondTap
+        heldButton = if (secondTap) MouseButton.PRIMARY else null
         moved = false
-        dragCandidate = lastTapUpTime?.let { timeMs >= it && timeMs - it <= doubleTapTimeoutMs } == true
         lastTapUpTime = null
         downTime = timeMs
         lastTouchX = x
         lastTouchY = y
         accumulatedX = 0f
         accumulatedY = 0f
+        return if (secondTap) listOf(action(PointerAction.Type.DOWN, MouseButton.PRIMARY)) else emptyList()
     }
 
     fun onMove(x: Float, y: Float, timeMs: Long, viewWidth: Float, viewHeight: Float): List<PointerAction> {
@@ -110,7 +110,6 @@ class TrackpadController(
             moved = true
         }
 
-        dragCandidate = false
         val scale = minOf(viewWidth / desktopWidth, viewHeight / desktopHeight)
         if (scale > 0f) {
             moveCursor(movementX * pointerSensitivity / scale, movementY * pointerSensitivity / scale)
@@ -145,18 +144,15 @@ class TrackpadController(
         if (!touching || multiTouch || moved || dragging || timeMs - downTime < longPressTimeoutMs) {
             return emptyList()
         }
-        val button = if (dragCandidate) MouseButton.PRIMARY else MouseButton.SECONDARY
-        dragCandidate = false
         dragging = true
-        heldButton = button
-        return listOf(action(PointerAction.Type.DOWN, button))
+        heldButton = MouseButton.SECONDARY
+        return listOf(action(PointerAction.Type.DOWN, MouseButton.SECONDARY))
     }
 
     fun onSecondFingerDown(centroidY: Float, timeMs: Long): List<PointerAction> {
         val actions = if (dragging) listOf(action(PointerAction.Type.UP, heldButton)) else emptyList()
         dragging = false
         heldButton = null
-        dragCandidate = false
         lastTapUpTime = null
         touching = true
         multiTouch = true
@@ -188,7 +184,6 @@ class TrackpadController(
         multiTouch = false
         dragging = false
         heldButton = null
-        dragCandidate = false
         lastTapUpTime = null
         return actions
     }

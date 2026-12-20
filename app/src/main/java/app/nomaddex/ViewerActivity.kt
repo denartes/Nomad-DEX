@@ -317,9 +317,10 @@ class ViewerActivity : Activity(), SurfaceHolder.Callback {
             when (event.actionMasked) {
                 MotionEvent.ACTION_DOWN -> {
                     ignoreTouchUntilUp = false
-                    trackpad.onDown(event.x, event.y, event.eventTime)
+                    val actions = trackpad.onDown(event.x, event.y, event.eventTime)
+                    dispatchPointerActions(actions)
                     removeCallbacks(dragHold)
-                    postDelayed(dragHold, trackpad.holdDelayMs)
+                    if (actions.isEmpty()) postDelayed(dragHold, trackpad.holdDelayMs)
                 }
                 MotionEvent.ACTION_POINTER_DOWN -> if (event.pointerCount == 2) {
                     removeCallbacks(dragHold)

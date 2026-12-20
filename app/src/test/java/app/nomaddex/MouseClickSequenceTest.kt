@@ -25,8 +25,7 @@ class MouseClickSequenceTest {
 
         trackpad.onDown(0f, 0f, 700)
         events(trackpad.onUp(750))
-        trackpad.onDown(0f, 0f, 800)
-        val drag = events(trackpad.onHold(1150)) +
+        val drag = events(trackpad.onDown(0f, 0f, 800)) +
             events(trackpad.onMove(20f, 0f, 1200, 1920f, 1080f)) +
             events(trackpad.onUp(1250))
         assertEquals(listOf(0, 11, 2, 12, 1), drag.map { it.action })
@@ -147,7 +146,7 @@ class MouseClickSequenceTest {
         trackpad.onDown(20f, 30f, 0)
         assertTrue(trackpad.onMove(22f, 31f, 40, 1920f, 1080f).isEmpty())
         assertEquals(listOf(PointerAction.Type.DOWN, PointerAction.Type.UP), trackpad.onUp(250).map { it.type })
-        trackpad.onDown(20f, 30f, 500)
-        assertTrue(trackpad.onUp(751).isEmpty())
+        trackpad.onDown(20f, 30f, 600)
+        assertTrue(trackpad.onUp(851).isEmpty())
     }
 }
