@@ -173,6 +173,11 @@ no private key belongs in this repository.
 - **Viewer or input unavailable:** Return to the app, try its reconnect/start
   flow, and review Troubleshooting diagnostics. Do not assume a successful APK
   build proves hardware input works.
+- **Collecting input diagnostics:** Reproduce the interaction, return to
+  Troubleshooting, and use **Copy diagnostics** or **Save diagnostics**. The
+  recent history includes touch, gesture, and injected mouse events. Review it
+  for device or network information before sharing. An accepted asynchronous
+  injection indicates it was queued, not necessarily delivered to a window.
 - **DeX display not found or ambiguous:** Confirm the device/firmware is
   compatible. The app deliberately refuses to guess between multiple candidate
   displays.

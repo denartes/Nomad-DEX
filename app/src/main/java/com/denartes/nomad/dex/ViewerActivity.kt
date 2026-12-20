@@ -94,9 +94,48 @@ class ViewerActivity : Activity(), SurfaceHolder.Callback {
             ).toFloat()
         )
         trackpadGestureDetector = GestureDetector(this, object : GestureDetector.SimpleOnGestureListener() {
-            override fun onDown(event: MotionEvent): Boolean = true
+            override fun onDown(event: MotionEvent): Boolean {
+                logGesture("onDown", event)
+                return true
+            }
+
+            override fun onShowPress(event: MotionEvent) {
+                logGesture("onShowPress", event)
+                super.onShowPress(event)
+            }
+
+            override fun onSingleTapUp(event: MotionEvent): Boolean {
+                logGesture("onSingleTapUp", event)
+                return super.onSingleTapUp(event)
+            }
+
+            override fun onContextClick(event: MotionEvent): Boolean {
+                logGesture("onContextClick", event)
+                return super.onContextClick(event)
+            }
+
+            override fun onScroll(
+                first: MotionEvent?,
+                event: MotionEvent,
+                distanceX: Float,
+                distanceY: Float
+            ): Boolean {
+                logGesture("onScroll", event)
+                return super.onScroll(first, event, distanceX, distanceY)
+            }
+
+            override fun onFling(
+                first: MotionEvent?,
+                event: MotionEvent,
+                velocityX: Float,
+                velocityY: Float
+            ): Boolean {
+                logGesture("onFling", event)
+                return super.onFling(first, event, velocityX, velocityY)
+            }
 
             override fun onSingleTapConfirmed(event: MotionEvent): Boolean {
+                logGesture("onSingleTapConfirmed", event)
                 val actions = trackpad.confirmSingleTap()
                 AdbDiagnostics.record(
                     this@ViewerActivity,
@@ -107,6 +146,7 @@ class ViewerActivity : Activity(), SurfaceHolder.Callback {
             }
 
             override fun onDoubleTap(event: MotionEvent): Boolean {
+                logGesture("onDoubleTap", event)
                 doubleTapCandidate = true
                 AdbDiagnostics.record(
                     this@ViewerActivity,
@@ -116,6 +156,7 @@ class ViewerActivity : Activity(), SurfaceHolder.Callback {
             }
 
             override fun onDoubleTapEvent(event: MotionEvent): Boolean {
+                logGesture("onDoubleTapEvent", event)
                 if (doubleTapCandidate && event.actionMasked == MotionEvent.ACTION_UP) {
                     doubleTapCandidate = false
                     val actions = trackpad.doubleClick()
@@ -129,6 +170,7 @@ class ViewerActivity : Activity(), SurfaceHolder.Callback {
             }
 
             override fun onLongPress(event: MotionEvent) {
+                logGesture("onLongPress", event)
                 doubleTapCandidate = false
                 val actions = trackpad.beginPrimaryHold()
                 AdbDiagnostics.record(
@@ -285,6 +327,19 @@ class ViewerActivity : Activity(), SurfaceHolder.Callback {
         inputWriter.send(command)
     }
 
+    override fun onWindowFocusChanged(hasFocus: Boolean) {
+        super.onWindowFocusChanged(hasFocus)
+        AdbDiagnostics.record(this, "Viewer window focus=$hasFocus uptime=${android.os.SystemClock.uptimeMillis()}")
+    }
+
+    private fun logGesture(name: String, event: MotionEvent) {
+        AdbDiagnostics.record(
+            this,
+            "GestureDetector $name action=${event.action} pointers=${event.pointerCount} " +
+                "downTime=${event.downTime} eventTime=${event.eventTime}"
+        )
+    }
+
     private fun mapToDesktop(x: Float, y: Float, viewWidth: Float, viewHeight: Float): Pair<Int, Int> {
         val point = DesktopViewport(width, height, viewWidth, viewHeight).map(x, y)
         return point.x to point.y
@@ -342,6 +397,12 @@ class ViewerActivity : Activity(), SurfaceHolder.Callback {
 
         override fun onTouchEvent(event: MotionEvent): Boolean {
             if (event.isFromSource(InputDevice.SOURCE_MOUSE)) return handlePhysicalMouse(event)
+            AdbDiagnostics.record(
+                this@ViewerActivity,
+                "Trackpad touch action=${event.action} masked=${event.actionMasked} index=${event.actionIndex} " +
+                    "pointers=${event.pointerCount} downTime=${event.downTime} eventTime=${event.eventTime} " +
+                    "x=${event.x} y=${event.y} ignored=$ignoreTouchUntilUp"
+            )
             if (ignoreTouchUntilUp && event.actionMasked != MotionEvent.ACTION_UP &&
                 event.actionMasked != MotionEvent.ACTION_CANCEL && event.actionMasked != MotionEvent.ACTION_DOWN
             ) return true

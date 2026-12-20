@@ -4,6 +4,12 @@
     <string name="stop_dex">Stop DeX</string>
     <string name="ready_to_start">Ready when you are.</string>
     <string name="troubleshooting">Troubleshooting</string>
+    <string name="diagnostics_privacy_warning">Diagnostics may contain device and network details. Review them before sharing; remove any pairing codes or credentials.</string>
+    <string name="copy_diagnostics">Copy diagnostics</string>
+    <string name="diagnostics_copied">Diagnostics copied to clipboard.</string>
+    <string name="save_diagnostics">Save diagnostics</string>
+    <string name="diagnostics_saved">Diagnostics saved.</string>
+    <string name="diagnostics_save_failed">Could not save diagnostics.</string>
     <string name="pairing_notification_channel">Wireless debugging pairing</string>
     <string name="pairing_notification_title">Pair Nomad DEX with this device</string>
     <string name="pairing_notification_text">Enter the six-digit code from the Wireless debugging dialog.</string>

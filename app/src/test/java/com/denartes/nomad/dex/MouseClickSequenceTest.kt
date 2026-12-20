@@ -6,6 +6,31 @@ import org.junit.Test
 
 class MouseClickSequenceTest {
     @Test
+    fun twoFingerClickFollowedBySingleFingerMovementIsButtonFreeHover() {
+        val trackpad = TrackpadController(1920, 1080, touchSlop = 1f)
+        val sequence = MouseClickSequence()
+        trackpad.onDown(0f, 0f, 0)
+        assertTrue(trackpad.onSecondFingerDown(0f, 10).isEmpty())
+        val click = trackpad.onUp(50).flatMap {
+            sequence.transition(it.type == PointerAction.Type.DOWN, it.button!!, it.x, it.y, 2)
+        }
+        assertEquals(listOf(0, 11, 12, 1), click.map { it.action })
+        assertEquals(listOf(2, 2, 0, 0), click.map { it.buttonState })
+        assertEquals(0, sequence.buttonState)
+
+        trackpad.onDown(10f, 10f, 100)
+        assertTrue(trackpad.onMove(10.5f, 10f, 110, 1920f, 1080f).isEmpty())
+        val move = trackpad.onMove(20f, 10f, 120, 1920f, 1080f).single()
+        assertEquals(PointerAction.Type.HOVER, move.type)
+        val event = sequence.movement(move.x, move.y, 2)
+        assertEquals(7, event.action)
+        assertEquals(0, event.actionButton)
+        assertEquals(0, event.buttonState)
+        assertTrue(trackpad.onUp(150).isEmpty())
+        assertTrue(trackpad.confirmSingleTap().isEmpty())
+    }
+
+    @Test
     fun trackpadMovementAndLongPressProduceExpectedMouseStates() {
         val trackpad = TrackpadController(1920, 1080)
         val sequence = MouseClickSequence()

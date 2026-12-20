@@ -40,7 +40,12 @@ internal class PrivilegedInputInjector(
         if (down || up) {
             if (down && clicks.buttonState == 0) touchDownTime = now
             val button = if (secondary) MouseButton.SECONDARY else MouseButton.PRIMARY
+            val beforeTransition = clicks.buttonState
             val sequence = clicks.transition(down, button, x, y, displayId)
+            diagnostic(
+                "Mouse transition pressed=$down button=$button stateBefore=$beforeTransition " +
+                    "stateAfter=${clicks.buttonState} actions=${sequence.map { it.action }}"
+            )
             try {
                 for (spec in sequence) {
                     val event = motionEvent(touchDownTime, now, spec.action, spec.x, spec.y, spec.buttonState)
@@ -56,12 +61,7 @@ internal class PrivilegedInputInjector(
                             event.buttonState == spec.buttonState &&
                             event.x == spec.x.toFloat() && event.y == spec.y.toFloat()
                         ) { "Mouse button event metadata does not match the requested cursor event." }
-                        val accepted = inject.invoke(inputManager, event, 2) == true
-                        onDiagnostic(
-                            "Mouse injection action=${event.action} actionButton=${event.actionButton} " +
-                                "buttons=${event.buttonState} source=${event.source} display=$actualDisplayId " +
-                                "x=${event.x} y=${event.y} accepted=$accepted"
-                        )
+                        val accepted = injectMouse(event, 2) == true
                         check(accepted) { "Android rejected mouse button injection on display $displayId." }
                     } finally {
                         event.recycle()
@@ -69,6 +69,7 @@ internal class PrivilegedInputInjector(
                 }
             } catch (failure: Throwable) {
                 if (sequence.isNotEmpty()) clicks.restorePressed(button)
+                diagnostic("Mouse transition failed stateAfterRecovery=${clicks.buttonState} error=$failure")
                 throw failure
             }
             if (up && clicks.buttonState == 0) touchDownTime = 0
@@ -85,7 +86,7 @@ internal class PrivilegedInputInjector(
         )
         try {
             setDisplayId(event)
-            inject.invoke(inputManager, event, 0)
+            injectMouse(event, 0)
         } finally {
             event.recycle()
         }
@@ -126,7 +127,7 @@ internal class PrivilegedInputInjector(
         )
         try {
             setDisplayId(event)
-            inject.invoke(inputManager, event, 0)
+            injectMouse(event, 0)
         } finally {
             event.recycle()
         }
@@ -135,6 +136,32 @@ internal class PrivilegedInputInjector(
     private fun setDisplayId(event: android.view.InputEvent) {
         event.javaClass.getMethod("setDisplayId", Int::class.javaPrimitiveType)
             .invoke(event, displayId)
+    }
+
+    private fun diagnostic(message: String) {
+        runCatching { onDiagnostic(message) }
+    }
+
+    private fun injectMouse(event: MotionEvent, mode: Int): Any? {
+        val before = clicks.buttonState
+        val actualDisplay = runCatching { event.javaClass.getMethod("getDisplayId").invoke(event) }.getOrNull()
+        val details = "action=${event.action} actionButton=${event.actionButton} " +
+            "buttonState=${event.buttonState} source=${event.source} display=$actualDisplay requestedDisplay=$displayId " +
+            "downTime=${event.downTime} eventTime=${event.eventTime} x=${event.x} y=${event.y} mode=$mode"
+        return try {
+            val result = inject.invoke(inputManager, event, mode)
+            diagnostic(
+                "Mouse injection $details accepted=$result " +
+                    "internalBefore=$before internalAfter=${clicks.buttonState}"
+            )
+            result
+        } catch (failure: Throwable) {
+            diagnostic(
+                "Mouse injection $details failed=$failure " +
+                    "internalBefore=$before internalAfter=${clicks.buttonState}"
+            )
+            throw failure
+        }
     }
 
     private fun motionEvent(

@@ -1,6 +1,8 @@
 package com.denartes.nomad.dex
 
 import android.app.Activity
+import android.content.ClipData
+import android.content.ClipboardManager
 import android.content.Intent
 import android.net.Uri
 import android.os.Build
@@ -16,25 +18,11 @@ import android.widget.TextView
 import android.widget.Toast
 
 class TroubleshootingActivity : Activity() {
+    private var diagnostics = ""
+
     override fun onCreate(savedInstanceState: Bundle?) {
         super.onCreate(savedInstanceState)
-        val diagnostics = buildString {
-            appendLine("Android: ${Build.VERSION.RELEASE} (API ${Build.VERSION.SDK_INT})")
-            appendLine("Device: ${Build.MANUFACTURER} ${Build.MODEL}")
-            appendLine("Local network access: ${permissionStatus(EXTRA_LOCAL_NETWORK_ALLOWED)}")
-            appendLine("Notifications: ${permissionStatus(EXTRA_NOTIFICATIONS_ALLOWED)}")
-            appendLine("Local ADB identity present: ${intent.getBooleanExtra(EXTRA_IDENTITY_PRESENT, false)}")
-            appendLine("Pairing exchange: ${pairingStatus()}")
-            appendLine("Pairing port: ${formatPort(EXTRA_PAIRING_PORT)}")
-            appendLine("Connection port: ${formatPort(EXTRA_CONNECTION_PORT)}")
-            appendLine()
-            appendLine("Latest status: ${intent.getStringExtra(EXTRA_STATUS) ?: "No diagnostic status available."}")
-            append("Last failure: ${intent.getStringExtra(EXTRA_LAST_FAILURE) ?: "None"}")
-            appendLine()
-            appendLine()
-            appendLine("Recent ADB diagnostics:")
-            AdbDiagnostics.read(this@TroubleshootingActivity).forEach { appendLine(it) }
-        }
+        diagnostics = buildDiagnostics()
 
         val content = LinearLayout(this).apply {
             orientation = LinearLayout.VERTICAL
@@ -43,6 +31,32 @@ class TroubleshootingActivity : Activity() {
         content.addView(TextView(this).apply {
             text = getString(R.string.troubleshooting)
             textSize = 24f
+        })
+        content.addView(TextView(this).apply {
+            text = getString(R.string.diagnostics_privacy_warning)
+        })
+        content.addView(Button(this).apply {
+            text = getString(R.string.copy_diagnostics)
+            setOnClickListener {
+                diagnostics = buildDiagnostics()
+                val clipboard = getSystemService(ClipboardManager::class.java)
+                clipboard.setPrimaryClip(ClipData.newPlainText("Nomad DEX diagnostics", diagnostics))
+                Toast.makeText(this@TroubleshootingActivity, R.string.diagnostics_copied, Toast.LENGTH_SHORT).show()
+            }
+        })
+        content.addView(Button(this).apply {
+            text = getString(R.string.save_diagnostics)
+            setOnClickListener {
+                diagnostics = buildDiagnostics()
+                startActivityForResult(
+                    Intent(Intent.ACTION_CREATE_DOCUMENT).apply {
+                        addCategory(Intent.CATEGORY_OPENABLE)
+                        type = "text/plain"
+                        putExtra(Intent.EXTRA_TITLE, "nomad-dex-diagnostics.txt")
+                    },
+                    SAVE_DIAGNOSTICS
+                )
+            }
         })
         content.addView(TextView(this).apply {
             text = diagnostics
@@ -133,6 +147,40 @@ class TroubleshootingActivity : Activity() {
         })
         content.gravity = Gravity.CENTER_VERTICAL
         setContentView(ScrollView(this).apply { addView(content) })
+    }
+
+    private fun buildDiagnostics(): String = buildString {
+        appendLine("Android: ${Build.VERSION.RELEASE} (API ${Build.VERSION.SDK_INT})")
+        appendLine("Device: ${Build.MANUFACTURER} ${Build.MODEL}")
+        appendLine("Local network access: ${permissionStatus(EXTRA_LOCAL_NETWORK_ALLOWED)}")
+        appendLine("Notifications: ${permissionStatus(EXTRA_NOTIFICATIONS_ALLOWED)}")
+        appendLine("Local ADB identity present: ${intent.getBooleanExtra(EXTRA_IDENTITY_PRESENT, false)}")
+        appendLine("Pairing exchange: ${pairingStatus()}")
+        appendLine("Pairing port: ${formatPort(EXTRA_PAIRING_PORT)}")
+        appendLine("Connection port: ${formatPort(EXTRA_CONNECTION_PORT)}")
+        appendLine()
+        appendLine("Latest status: ${intent.getStringExtra(EXTRA_STATUS) ?: "No diagnostic status available."}")
+        append("Last failure: ${intent.getStringExtra(EXTRA_LAST_FAILURE) ?: "None"}")
+        appendLine()
+        appendLine()
+        appendLine("Recent ADB diagnostics:")
+        AdbDiagnostics.read(this@TroubleshootingActivity).forEach { appendLine(it) }
+    }
+
+    @Deprecated("Deprecated in Android")
+    override fun onActivityResult(requestCode: Int, resultCode: Int, data: Intent?) {
+        super.onActivityResult(requestCode, resultCode, data)
+        if (requestCode != SAVE_DIAGNOSTICS || resultCode != RESULT_OK) return
+        val uri = data?.data ?: return
+        val saved = runCatching {
+            val output = contentResolver.openOutputStream(uri) ?: error("Unable to open diagnostics file")
+            output.bufferedWriter(Charsets.UTF_8).use { it.write(diagnostics) }
+        }.isSuccess
+        Toast.makeText(
+            this,
+            if (saved) R.string.diagnostics_saved else R.string.diagnostics_save_failed,
+            Toast.LENGTH_LONG
+        ).show()
     }
 
     private fun pairingStatus(): String =
@@ -235,6 +283,7 @@ class TroubleshootingActivity : Activity() {
     private val Int.dp: Int get() = (this * resources.displayMetrics.density).toInt()
 
     companion object {
+        private const val SAVE_DIAGNOSTICS = 1
         private const val INVALID_PORT = -1
         private const val PORT_PREFERENCES = "troubleshooting_ports"
         private const val MANUAL_PAIRING_PORT = "manual_pairing_port"
