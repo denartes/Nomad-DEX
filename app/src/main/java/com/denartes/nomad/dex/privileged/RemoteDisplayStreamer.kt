@@ -186,18 +186,22 @@ internal class RemoteDisplayStreamer(
                     return
                 }
                 if (!inputClients.replace(socket) { releaseMouseButtons(injector, ::report) }) return
-                report(
-                    "Mouse input backend requested=${requestedMouseBackend.wireValue} " +
-                        "active=${activeMouseBackend.wireValue}; keyboard forwarding uses MotionEvent input."
-                )
                 val startupDiagnostics = synchronized(backendDiagnostics) {
                     backendDiagnostics.toList().also { backendDiagnostics.clear() }
                 }
-                startupDiagnostics.forEach(::report)
-                synchronized(output) {
-                    output.write("${InputServiceProtocol.ready(displayId)}\n".toByteArray(Charsets.US_ASCII))
-                    output.flush()
-                }
+                InputServiceProtocol.sendStartup(
+                    displayId,
+                    "Mouse input backend requested=${requestedMouseBackend.wireValue} " +
+                        "active=${activeMouseBackend.wireValue}; keyboard forwarding uses MotionEvent input.",
+                    startupDiagnostics,
+                    { ready ->
+                        synchronized(output) {
+                            output.write("$ready\n".toByteArray(Charsets.US_ASCII))
+                            output.flush()
+                        }
+                    },
+                    ::report
+                )
                 socket.soTimeout = 10_000
                 System.err.println("Nomad DEX input client ready id=$clientId display=$displayId.")
                 while (!stopped.get() && !socket.isClosed && inputClients.isActive(socket)) {

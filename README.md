@@ -103,9 +103,11 @@ updates and preserve that installation's data and pairing identity.
 
 The cursor is a visible white desktop arrow with a black outline. It stays at
 its desktop position when a finger is lifted. The custom arrow is hidden while
-a physical mouse is connected so it does not duplicate DeX's native mouse
-cursor; touchscreen trackpad input remains available. Touch-slop and scroll
-sensitivity can be adjusted in Troubleshooting.
+an enabled external mouse is detected so it does not duplicate DeX's native
+mouse cursor; internal, disabled, virtual and NomadDEX UHID devices are not
+counted as physical mice. Android device metadata is a heuristic and does not
+confirm which display a mouse controls. Touchscreen trackpad input remains
+available. Touch-slop and scroll sensitivity can be adjusted in Troubleshooting.
 
 ## Mouse, keyboard, and session behavior
 
@@ -232,8 +234,9 @@ no private key belongs in this repository.
   build proves hardware input works.
 - **Collecting input diagnostics:** Reproduce the interaction, return to
   Troubleshooting, and use **Copy diagnostics** or **Save diagnostics**. The
-  recent history includes touch, gesture, and injected mouse events. Review it
-  for device or network information before sharing. An accepted asynchronous
+  recent history includes touch, gesture, injected mouse events, and input device
+  names, descriptors and identifiers. Review it for device or network information
+  before sharing. An accepted asynchronous
   injection indicates it was queued, not necessarily delivered to a window.
 - **DeX display not found or ambiguous:** Confirm the device/firmware is
   compatible. The app deliberately refuses to guess between multiple candidate

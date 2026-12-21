@@ -44,7 +44,8 @@ internal class UhidMouseBackend(
             val device = awaitAndroidRecognition(existingDeviceIds)
             onDiagnostic(
                 "UHID Android recognition confirmed deviceId=${device.id} name=${device.name} " +
-                    "sources=${device.sources} descriptor=${device.descriptor}"
+                    "sources=${device.sources} descriptor=${device.descriptor} " +
+                    "enabled=${device.isEnabled} external=${device.isExternal} virtual=${device.isVirtual}"
             )
             onDiagnostic(
                 "UHID mouse backend active display=$displayId displayUniqueId=$displayUniqueId inputPort=$inputPort"
@@ -143,12 +144,13 @@ internal class UhidMouseBackend(
                 .firstOrNull {
                     it.id !in existingDeviceIds &&
                         it.name == UhidMouseProtocol.DEVICE_NAME &&
+                        it.isEnabled &&
                         it.supportsSource(InputDevice.SOURCE_MOUSE)
                 }
             if (device != null) return device
             Thread.sleep(100)
         } while (SystemClock.uptimeMillis() < deadline)
-        error("Android did not enumerate the UHID mouse within ${DEVICE_RECOGNITION_TIMEOUT_MS}ms.")
+        error("Android did not enumerate an enabled UHID mouse within ${DEVICE_RECOGNITION_TIMEOUT_MS}ms.")
     }
 
     private fun updateAssociation(add: Boolean) {

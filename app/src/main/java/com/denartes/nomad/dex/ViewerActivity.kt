@@ -78,7 +78,8 @@ class ViewerActivity : Activity(), SurfaceHolder.Callback {
     private lateinit var inputManager: InputManager
     private var inputDeviceListenerRegistered = false
     private var physicalMouseConnected = false
-    private var uhidMouseBackendActive = false
+    private val observedHardwareMice = mutableSetOf<Int>()
+    private var confirmedMouseBackend: MouseInputBackend? = null
     private val inputDeviceListener = object : InputManager.InputDeviceListener {
         override fun onInputDeviceAdded(deviceId: Int) = updatePhysicalMousePresence("added:$deviceId")
         override fun onInputDeviceChanged(deviceId: Int) = updatePhysicalMousePresence("changed:$deviceId")
@@ -100,8 +101,6 @@ class ViewerActivity : Activity(), SurfaceHolder.Callback {
             return
         }
         inputManager = getSystemService(InputManager::class.java)
-        uhidMouseBackendActive = intent.getStringExtra(MainActivity.EXTRA_MOUSE_INPUT_BACKEND) ==
-            MouseInputBackend.UHID.wireValue
         val pointerPreferences = getSharedPreferences(PointerSettings.PREFERENCES, MODE_PRIVATE)
         touchOnlyWindowExperiment = pointerPreferences.getBoolean(
             PointerSettings.EXPERIMENT_TOUCH_ONLY_WINDOW,
@@ -360,11 +359,13 @@ class ViewerActivity : Activity(), SurfaceHolder.Callback {
                 output.write((token + "\n").toByteArray(Charsets.US_ASCII))
                 output.flush()
                 val reader = socket.getInputStream().bufferedReader(Charsets.UTF_8)
-                val readiness = reader.readLine()
-                check(InputServiceProtocol.isReady(readiness, displayId)) {
-                    "Input service readiness failed: ${readiness ?: "server closed before READY"}"
+                var startupBackend: MouseInputBackend? = null
+                InputServiceProtocol.awaitReady(reader, displayId) { message ->
+                    AdbDiagnostics.record(applicationContext, message)
+                    InputServiceProtocol.reportedBackend(message)?.let { startupBackend = it }
                 }
                 if (!inputWriter.attach(socket)) return
+                startupBackend?.let { backend -> runOnUiThread { setConfirmedMouseBackend(backend) } }
                 AdbDiagnostics.record(applicationContext, "Input service READY for display=$displayId")
                 retryDelayMs = 500L
                 runOnUiThread {
@@ -381,12 +382,8 @@ class ViewerActivity : Activity(), SurfaceHolder.Callback {
                     } ?: error("Input service closed the connection.")
                     if (message == PONG) continue
                     AdbDiagnostics.record(applicationContext, message)
-                    if (message.contains("Mouse input backend requested=")) {
-                        uhidMouseBackendActive = message.contains("active=UHID")
-                        runOnUiThread(::updateCustomCursorVisibility)
-                    } else if (message.contains("Mouse input backend changed active=MOTION")) {
-                        uhidMouseBackendActive = false
-                        runOnUiThread(::updateCustomCursorVisibility)
+                    InputServiceProtocol.reportedBackend(message)?.let { backend ->
+                        runOnUiThread { setConfirmedMouseBackend(backend) }
                     }
                     if (message.startsWith("INPUT: Input service stopped") ||
                         message.startsWith("INPUT: Input injector initialization failed")
@@ -401,6 +398,7 @@ class ViewerActivity : Activity(), SurfaceHolder.Callback {
                     socket?.let(inputWriter::detach)
                     runCatching { socket?.close() }
                     runOnUiThread {
+                        setConfirmedMouseBackend(null)
                         if (::cursor.isInitialized) cursor.resetAfterDisconnect()
                     }
                     try {
@@ -693,37 +691,56 @@ class ViewerActivity : Activity(), SurfaceHolder.Callback {
     private fun dispatchPointerActions(actions: List<PointerAction>) = actions.forEach(::dispatchPointerAction)
 
     private fun updatePhysicalMousePresence(reason: String) {
-        val mice = InputDevice.getDeviceIds().asSequence()
+        val devices = InputDevice.getDeviceIds().asSequence()
             .mapNotNull { InputDevice.getDevice(it) }
-            .filter { !it.isVirtual && it.supportsSource(InputDevice.SOURCE_MOUSE) }
+            .map(::mouseDeviceInfo)
             .toList()
-        val connected = mice.isNotEmpty()
-        if (physicalMouseConnected != connected || reason == "resume") {
-            physicalMouseConnected = connected
-            AdbDiagnostics.record(
-                this,
-                "Physical mouse presence=$connected reason=$reason " +
-                    "devices=${mice.joinToString { "${it.id}(sources=${it.sources})" }}"
-            )
+        val connected = devices.any { it.isHardwareMouse }
+        observedHardwareMice.retainAll(devices.filter { it.isHardwareMouse }.map { it.id }.toSet())
+        physicalMouseConnected = connected
+        AdbDiagnostics.record(
+            this,
+            "Physical mouse presence=$connected reason=$reason deviceCount=${devices.size}"
+        )
+        devices.forEach { device ->
+            AdbDiagnostics.record(this, "Input device $device classification=${device.classification}")
         }
         updateCustomCursorVisibility()
     }
 
+    private fun mouseDeviceInfo(device: InputDevice) = MouseDeviceInfo(
+        id = device.id,
+        name = device.name,
+        descriptor = device.descriptor,
+        vendorId = device.vendorId,
+        productId = device.productId,
+        sources = device.sources,
+        external = device.isExternal,
+        virtual = device.isVirtual,
+        enabled = device.isEnabled,
+        mouseSource = device.supportsSource(InputDevice.SOURCE_MOUSE)
+    )
+
     private fun notePhysicalMouseEvent(event: MotionEvent) {
         if (!event.isFromSource(InputDevice.SOURCE_MOUSE)) return
-        if (!physicalMouseConnected) {
-            physicalMouseConnected = true
+        val device = InputDevice.getDevice(event.deviceId)?.let(::mouseDeviceInfo) ?: return
+        if (device.isHardwareMouse && observedHardwareMice.add(device.id)) {
             AdbDiagnostics.record(
                 this,
-                "Physical mouse input observed device=${event.deviceId}; hiding custom cursor"
+                "Hardware mouse input observed device=$device classification=${device.classification}"
             )
+            if (!physicalMouseConnected) updatePhysicalMousePresence("hardware-activity:${device.id}")
         }
+    }
+
+    private fun setConfirmedMouseBackend(backend: MouseInputBackend?) {
+        confirmedMouseBackend = backend
         updateCustomCursorVisibility()
     }
 
     private fun updateCustomCursorVisibility() {
         if (::cursor.isInitialized) {
-            cursor.setCustomCursorVisible(!physicalMouseConnected && !uhidMouseBackendActive)
+            cursor.setCustomCursorVisible(customCursorVisible(physicalMouseConnected, confirmedMouseBackend))
         }
     }
 
