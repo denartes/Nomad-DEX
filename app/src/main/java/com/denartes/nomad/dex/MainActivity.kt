@@ -18,6 +18,7 @@ import android.widget.Button
 import android.widget.LinearLayout
 import android.widget.TextView
 import com.trinadhthatakula.wadb.Wadb
+import java.util.UUID
 import java.util.concurrent.Executors
 
 class MainActivity : Activity() {
@@ -31,7 +32,10 @@ class MainActivity : Activity() {
     private var discoveryStarted = false
     private var notifiedPairingEndpoint: AdbEndpoint? = null
     private var connectionAttemptRunning = false
+    private var startupOperationRunning = false
+    private var sessionId = "none"
     private var settingsOpenedForCurrentWait = false
+    @Volatile private var activeDisplayId = -1
     @Volatile private var shuttingDown = false
     private var progressAnimator: ObjectAnimator? = null
     @Volatile private var diagnosticStatus = "Wireless debugging has not connected yet."
@@ -81,14 +85,46 @@ class MainActivity : Activity() {
 
     override fun onResume() {
         super.onResume()
+        sessionDiagnostic("activity resumed")
         if (::connection.isInitialized && state.stage in WAITING_STAGES) {
             evaluateStartup()
         }
     }
 
+    override fun onPause() {
+        sessionDiagnostic("activity paused")
+        super.onPause()
+    }
+
     @Deprecated("Deprecated in Android")
     override fun onActivityResult(requestCode: Int, resultCode: Int, data: Intent?) {
         super.onActivityResult(requestCode, resultCode, data)
+        if (requestCode == VIEWER_REQUEST) {
+            sessionDiagnostic("viewer returned result=$resultCode")
+            if (resultCode == ViewerActivity.RESULT_CONNECTION_FAILED && state.stage == StartupStage.RUNNING) {
+                lastFailure = ViewerFailureDetails.forTroubleshooting(
+                    data?.getStringExtra(ViewerFailureDetails.EXTRA_FAILURE)
+                )
+                sessionDiagnostic("viewer failure preserved: $lastFailure")
+                transition(StartupEvent.STOP_REQUESTED)
+                worker.execute {
+                    val cleanup = connection.stopSession()
+                    runOnUiThread {
+                        if (shuttingDown || isFinishing || isDestroyed) return@runOnUiThread
+                        activeDisplayId = -1
+                        sessionDiagnostic("viewer failure cleanup success=${cleanup.isSuccess}")
+                        fail("$lastFailure Press Start DeX to retry.")
+                    }
+                }
+            }
+            return
+        }
+        if (requestCode == TROUBLESHOOTING_REQUEST && resultCode == RESULT_OK &&
+            data?.getBooleanExtra(TroubleshootingActivity.EXTRA_CAPTURE_DISPLAY_SCREENSHOT, false) == true
+        ) {
+            captureDesktopScreenshot()
+            return
+        }
         if (requestCode != TROUBLESHOOTING_REQUEST || resultCode != RESULT_OK) return
         connection.refreshManualPorts()
         discoveryStarted = false
@@ -124,11 +160,22 @@ class MainActivity : Activity() {
     }
 
     override fun onDestroy() {
+        sessionDiagnostic("activity destroyed changingConfigurations=$isChangingConfigurations")
         shuttingDown = true
         handler.removeCallbacksAndMessages(null)
         stopProgressAnimation()
-        if (::connection.isInitialized) connection.close()
-        worker.shutdownNow()
+        if (::connection.isInitialized) {
+            val needsCleanup = startupOperationRunning || activeDisplayId > 0 ||
+                state.stage == StartupStage.RUNNING || state.stage == StartupStage.STOPPING
+            worker.execute {
+                if (needsCleanup) {
+                    val cleanup = connection.stopSession()
+                    sessionDiagnostic("activity destruction cleanup success=${cleanup.isSuccess}")
+                }
+                connection.close()
+            }
+        }
+        worker.shutdown()
         super.onDestroy()
     }
 
@@ -195,8 +242,9 @@ class MainActivity : Activity() {
         val failedStage = savedState.getString(STATE_FAILED_STAGE)
             ?.let { runCatching { StartupStage.valueOf(it) }.getOrNull() }
         state = when (stage) {
-            StartupStage.STOPPING -> StartupState(StartupStage.RUNNING)
-            StartupStage.RUNNING -> StartupState(StartupStage.CONNECTING)
+            StartupStage.STOPPING, StartupStage.RUNNING,
+            StartupStage.STARTING_PRIVILEGED_SERVICE, StartupStage.STARTING_DESKTOP_STREAM,
+            StartupStage.CONNECTING -> StartupState(StartupStage.FAILED, stage)
             StartupStage.PAIRING -> StartupStateMachine.transition(
                 StartupState(stage),
                 StartupEvent.PAIRING_FAILED
@@ -208,12 +256,22 @@ class MainActivity : Activity() {
     }
 
     private fun beginStartup() {
+        if (state.stage != StartupStage.IDLE && state.stage != StartupStage.FAILED) {
+            sessionDiagnostic("ignored duplicate startup request")
+            return
+        }
+        sessionId = UUID.randomUUID().toString()
+        sessionDiagnostic("startup requested by user or notification")
         settingsOpenedForCurrentWait = false
         transition(StartupEvent.START)
         evaluateStartup()
     }
 
     private fun evaluateStartup() {
+        if (shuttingDown || !StartupStateMachine.canEvaluateStartup(state.stage, startupOperationRunning)) {
+            sessionDiagnostic("startup evaluation ignored")
+            return
+        }
         if (!Wadb.isSupported()) {
             fail("Wireless debugging pairing requires Android 12 or later.")
             return
@@ -321,19 +379,25 @@ class MainActivity : Activity() {
     }
 
     private fun connectAndStart() {
-        if (connectionAttemptRunning || state.stage == StartupStage.RUNNING) return
+        if (connectionAttemptRunning || shuttingDown ||
+            !StartupStateMachine.canEvaluateStartup(state.stage, startupOperationRunning)
+        ) return
         if (!wirelessDebuggingEnabled()) {
             evaluateStartup()
             return
         }
         connectionAttemptRunning = true
+        startupOperationRunning = true
+        sessionDiagnostic("starting connection and session operation")
         val attemptedPort = connection.connectionPort
         handler.removeCallbacks(pollStartup)
         transitionToConnecting()
         connection.connectAsync { connected ->
             runOnUiThread {
                 connectionAttemptRunning = false
+                if (shuttingDown || isFinishing || isDestroyed) return@runOnUiThread
                 connected.onFailure {
+                    startupOperationRunning = false
                     lastFailure = FailureDetails.describe("Wireless ADB connection (port $attemptedPort)", it)
                     fail("Wireless ADB connection failed. Press Start DeX to retry, or use Troubleshooting to pair again.")
                 }.onSuccess {
@@ -352,8 +416,14 @@ class MainActivity : Activity() {
             windowManager.defaultDisplay.getRealMetrics(metrics)
             val target = DesktopResolution.matchingLandscape(metrics.widthPixels, metrics.heightPixels)
             val desktop = connection.startSession(target.width, target.height)
+            if (desktop.isFailure && !shuttingDown) {
+                val cleanup = connection.stopSession()
+                sessionDiagnostic("failed START cleanup success=${cleanup.isSuccess}")
+            }
             runOnUiThread {
+                if (shuttingDown || isFinishing || isDestroyed) return@runOnUiThread
                 desktop.onFailure {
+                    startupOperationRunning = false
                     fail("DeX activation failed: ${it.message}. Check Samsung DeX is available and retry.")
                 }.onSuccess {
                     transition(StartupEvent.SERVICE_STARTED)
@@ -364,18 +434,34 @@ class MainActivity : Activity() {
     }
 
     private fun startDesktopStream(desktop: AdbPrivilegedConnection.DesktopSession) {
+        activeDisplayId = desktop.displayId
         transition(StartupEvent.STREAM_STARTED)
         worker.execute {
-            val result = connection.startStream()
+            val mouseBackend = if (getSharedPreferences(PointerSettings.PREFERENCES, MODE_PRIVATE)
+                    .getBoolean(PointerSettings.EXPERIMENT_UHID_MOUSE, false)
+            ) {
+                if (getSharedPreferences(PointerSettings.PREFERENCES, MODE_PRIVATE)
+                        .getBoolean(PointerSettings.EXPERIMENT_UHID_AUTO, false)
+                ) MouseInputBackend.UHID_AUTO else MouseInputBackend.UHID
+            } else MouseInputBackend.MOTION
+            val result = connection.startStream(mouseBackend)
+            if (result.isFailure && !shuttingDown) {
+                val cleanup = connection.stopSession()
+                sessionDiagnostic("failed STREAM cleanup success=${cleanup.isSuccess}")
+            }
             runOnUiThread {
+                if (shuttingDown || isFinishing || isDestroyed) return@runOnUiThread
                 result.onFailure {
+                    startupOperationRunning = false
                     fail("Desktop streaming failed: ${it.message}. Keep Wireless debugging enabled and retry.")
                 }.onSuccess { remote ->
+                    startupOperationRunning = false
                     transition(StartupEvent.SESSION_STARTED)
                     PairingNotification.cancel(this)
                     start.text = getString(R.string.stop_dex)
                     start.isEnabled = true
-                    startActivity(
+                    sessionDiagnostic("launching viewer display=${desktop.displayId} videoPort=${remote.port} inputPort=${remote.inputPort}")
+                    startActivityForResult(
                         Intent(this, ViewerActivity::class.java)
                             .putExtra(EXTRA_DISPLAY_ID, desktop.displayId)
                             .putExtra(EXTRA_DISPLAY_WIDTH, remote.width)
@@ -383,6 +469,9 @@ class MainActivity : Activity() {
                             .putExtra(EXTRA_STREAM_PORT, remote.port)
                             .putExtra(EXTRA_STREAM_TOKEN, remote.token)
                             .putExtra(EXTRA_STREAM_INPUT_PORT, remote.inputPort)
+                            .putExtra(EXTRA_MOUSE_INPUT_BACKEND, remote.mouseBackend.wireValue)
+                            .putExtra(EXTRA_SESSION_ID, sessionId),
+                        VIEWER_REQUEST
                     )
                 }
             }
@@ -454,11 +543,13 @@ class MainActivity : Activity() {
     }
 
     private fun stopSession() {
+        sessionDiagnostic("stop requested")
         transition(StartupEvent.STOP_REQUESTED)
         worker.execute {
             val result = connection.stopSession()
             runOnUiThread {
                 result.onSuccess {
+                    activeDisplayId = -1
                     PairingNotification.cancel(this)
                     transition(StartupEvent.STOP_SUCCEEDED)
                 }.onFailure {
@@ -472,6 +563,9 @@ class MainActivity : Activity() {
     }
 
     private fun fail(message: String) {
+        startupOperationRunning = false
+        connectionAttemptRunning = false
+        sessionDiagnostic("startup failed: $message")
         diagnosticStatus = message
         handler.removeCallbacks(pollStartup)
         transition(StartupEvent.FAILURE)
@@ -482,6 +576,7 @@ class MainActivity : Activity() {
     private fun transition(event: StartupEvent) {
         val previousStage = state.stage
         state = StartupStateMachine.transition(state, event)
+        sessionDiagnostic("transition event=$event from=$previousStage to=${state.stage}")
         renderState()
         if (StartupStateMachine.shouldAlertPairingCodeNotification(previousStage, state.stage)) {
             val endpoint = connection.pairingEndpoint
@@ -520,6 +615,10 @@ class MainActivity : Activity() {
         val processing = state.stage !in setOf(StartupStage.IDLE, StartupStage.RUNNING, StartupStage.FAILED)
         start.isEnabled = !processing
         if (processing) startProgressAnimation() else stopProgressAnimation()
+    }
+
+    private fun sessionDiagnostic(message: String) {
+        AdbDiagnostics.record(applicationContext, "Session id=$sessionId stage=${state.stage} $message")
     }
 
     private fun startProgressAnimation() {
@@ -604,9 +703,50 @@ class MainActivity : Activity() {
                 .putExtra(
                     TroubleshootingActivity.EXTRA_NOTIFICATIONS_ALLOWED,
                     hasNotificationPermission() && PairingNotification.notificationsEnabled(this)
+                )
+                .putExtra(
+                    TroubleshootingActivity.EXTRA_CAPTURE_AVAILABLE,
+                    state.stage == StartupStage.RUNNING && activeDisplayId > 0
                 ),
             TROUBLESHOOTING_REQUEST
         )
+    }
+
+    private fun captureDesktopScreenshot() {
+        if (state.stage != StartupStage.RUNNING || activeDisplayId <= 0) {
+            android.widget.Toast.makeText(this, R.string.capture_requires_active_session, android.widget.Toast.LENGTH_LONG)
+                .show()
+            return
+        }
+        val displayId = activeDisplayId
+        AdbDiagnostics.record(this, "User requested source display screenshot display=$displayId")
+        android.widget.Toast.makeText(this, R.string.capture_started, android.widget.Toast.LENGTH_SHORT).show()
+        worker.execute {
+            val result = connection.captureDesktopScreenshot(displayId)
+            runOnUiThread {
+                result.onSuccess { screenshot ->
+                    getSharedPreferences(TroubleshootingActivity.CAPTURE_PREFERENCES, MODE_PRIVATE).edit()
+                        .putString(TroubleshootingActivity.CAPTURE_FILE, screenshot.file.absolutePath)
+                        .putInt(TroubleshootingActivity.CAPTURE_WIDTH, screenshot.width)
+                        .putInt(TroubleshootingActivity.CAPTURE_HEIGHT, screenshot.height)
+                        .putLong(TroubleshootingActivity.CAPTURE_BYTES, screenshot.bytes)
+                        .putInt(TroubleshootingActivity.CAPTURE_DISPLAY_ID, displayId)
+                        .putLong(TroubleshootingActivity.CAPTURED_AT, System.currentTimeMillis())
+                        .apply()
+                    android.widget.Toast.makeText(
+                        this,
+                        getString(R.string.capture_complete, screenshot.width, screenshot.height),
+                        android.widget.Toast.LENGTH_LONG
+                    ).show()
+                }.onFailure {
+                    android.widget.Toast.makeText(
+                        this,
+                        getString(R.string.capture_failed, it.message ?: it.javaClass.simpleName),
+                        android.widget.Toast.LENGTH_LONG
+                    ).show()
+                }
+            }
+        }
     }
 
     private val Int.dp: Int get() = (this * resources.displayMetrics.density).toInt()
@@ -623,10 +763,13 @@ class MainActivity : Activity() {
         const val EXTRA_STREAM_PORT = "com.denartes.nomad.dex.STREAM_PORT"
         const val EXTRA_STREAM_TOKEN = "com.denartes.nomad.dex.STREAM_TOKEN"
         const val EXTRA_STREAM_INPUT_PORT = "com.denartes.nomad.dex.STREAM_INPUT_PORT"
+        const val EXTRA_MOUSE_INPUT_BACKEND = "com.denartes.nomad.dex.MOUSE_INPUT_BACKEND"
+        const val EXTRA_SESSION_ID = "com.denartes.nomad.dex.SESSION_ID"
         private const val LOCAL_NETWORK_PERMISSION = "android.permission.ACCESS_LOCAL_NETWORK"
         private const val LOCAL_NETWORK_REQUEST = 201
         private const val NOTIFICATION_REQUEST = 202
         private const val TROUBLESHOOTING_REQUEST = 203
+        private const val VIEWER_REQUEST = 204
         private const val WIRELESS_DEBUGGING_SETTING = "adb_wifi_enabled"
         private const val STARTUP_POLL_INTERVAL_MS = 1_000L
         private const val STATE_STAGE = "startup_stage"

@@ -1,9 +1,23 @@
 package com.denartes.nomad.dex
 
 import org.junit.Assert.assertEquals
+import org.junit.Assert.assertFalse
+import org.junit.Assert.assertTrue
 import org.junit.Test
 
 class StartupStateMachineTest {
+    @Test
+    fun startupEvaluationCannotRestartAnActiveOperationOrSession() {
+        assertTrue(StartupStateMachine.canEvaluateStartup(StartupStage.CONNECTING, false))
+        assertFalse(StartupStateMachine.canEvaluateStartup(StartupStage.CONNECTING, true))
+        assertFalse(StartupStateMachine.canEvaluateStartup(StartupStage.STARTING_PRIVILEGED_SERVICE, false))
+        assertFalse(StartupStateMachine.canEvaluateStartup(StartupStage.STARTING_DESKTOP_STREAM, false))
+        assertFalse(StartupStateMachine.canEvaluateStartup(StartupStage.RUNNING, false))
+        assertFalse(StartupStateMachine.canEvaluateStartup(StartupStage.STOPPING, false))
+        assertFalse(StartupStateMachine.canEvaluateStartup(StartupStage.FAILED, false))
+        assertTrue(StartupStateMachine.canEvaluateStartup(StartupStage.CHECKING_PREREQUISITES, false))
+    }
+
     @Test
     fun pairingReplyIsAcceptedOnlyWhileAwaitingPairingOrAfterColdStart() {
         val allowed = setOf(

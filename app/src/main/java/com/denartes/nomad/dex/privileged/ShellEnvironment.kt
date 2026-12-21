@@ -2,10 +2,13 @@ package com.denartes.nomad.dex.privileged
 
 import android.app.Application
 import android.app.Instrumentation
+import android.content.AttributionSource
+import android.content.Context
 import android.content.ContextWrapper
 import android.content.pm.ApplicationInfo
 import android.os.Build
 import android.os.Looper
+import android.os.Process
 import java.lang.reflect.Constructor
 import java.lang.reflect.Field
 
@@ -15,6 +18,8 @@ import java.lang.reflect.Field
  */
 internal object ShellEnvironment {
     private const val SHELL_PACKAGE = "com.android.shell"
+    private var inputContext: Context? = null
+    private var inputContextFailure: Throwable? = null
 
     fun apply() {
         if (Looper.myLooper() == null) Looper.prepare()
@@ -49,7 +54,29 @@ internal object ShellEnvironment {
             val application = Instrumentation.newApplication(Application::class.java, context)
             activityThreadClass.declaredField("mInitialApplication").set(thread, application)
         }
+        runCatching {
+            val systemContext = activityThreadClass.getDeclaredMethod("getSystemContext")
+                .apply { isAccessible = true }
+                .invoke(thread) as Context
+            inputContext = object : ContextWrapper(systemContext) {
+                override fun getPackageName(): String = SHELL_PACKAGE
+                override fun getOpPackageName(): String = SHELL_PACKAGE
+                override fun getApplicationContext(): Context = this
+                override fun getAttributionSource(): AttributionSource =
+                    AttributionSource.Builder(Process.SHELL_UID).setPackageName(SHELL_PACKAGE).build()
+            }
+        }.onFailure {
+            inputContextFailure = it
+            System.err.println("Nomad DEX could not create privileged input context: $it")
+        }
     }
+
+    fun inputManager(): Any =
+        inputContext?.getSystemService(Context.INPUT_SERVICE)
+            ?: error(
+                "Android InputManager is unavailable in the privileged shell context: " +
+                    (inputContextFailure?.message ?: "service returned null")
+            )
 
     private fun Class<*>.declaredField(name: String): Field =
         getDeclaredField(name).apply { isAccessible = true }

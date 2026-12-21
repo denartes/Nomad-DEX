@@ -5,9 +5,14 @@ import android.graphics.Color
 import android.graphics.Canvas
 import android.graphics.Paint
 import android.graphics.Path
+import android.graphics.PixelFormat
+import android.content.Intent
+import android.hardware.input.InputManager
 import android.media.MediaCodec
 import android.media.MediaFormat
 import android.os.Bundle
+import android.os.Handler
+import android.os.Looper
 import android.view.Gravity
 import android.view.GestureDetector
 import android.view.InputDevice
@@ -18,7 +23,9 @@ import android.view.SurfaceHolder
 import android.view.SurfaceView
 import android.view.View
 import android.view.WindowManager
+import android.widget.Button
 import android.widget.FrameLayout
+import android.widget.LinearLayout
 import com.denartes.nomad.dex.InputServiceProtocol.PING
 import com.denartes.nomad.dex.InputServiceProtocol.PONG
 import java.io.DataInputStream
@@ -40,6 +47,7 @@ class ViewerActivity : Activity(), SurfaceHolder.Callback {
     private var port = 0
     private var inputPort = 0
     private var token = ""
+    private var sessionId = "unknown"
     private class VideoStream {
         val stopped = AtomicBoolean(false)
         @Volatile var socket: Socket? = null
@@ -54,6 +62,8 @@ class ViewerActivity : Activity(), SurfaceHolder.Callback {
         onUnavailable = { command ->
             if (command.startsWith("D ") || command.startsWith("U ") || command.startsWith("B ")) {
                 AdbDiagnostics.record(applicationContext, "Mouse button not sent: input connection unavailable; $command")
+            } else if (command.startsWith("F ")) {
+                AdbDiagnostics.record(applicationContext, "Window focus snapshot not sent: input connection unavailable")
             }
         }
     )
@@ -63,6 +73,23 @@ class ViewerActivity : Activity(), SurfaceHolder.Callback {
     private var ignoreTouchUntilUp = false
     private var doubleTapCandidate = false
     private var physicalButtons = mutableSetOf<MouseButton>()
+    private var focusExperiment = false
+    private var touchOnlyWindowExperiment = false
+    private var compositionDiagnosticsEnabled = false
+    private var lastCompositionSnapshotAt = 0L
+    private var touchInputWindow: View? = null
+    private lateinit var inputManager: InputManager
+    private var inputDeviceListenerRegistered = false
+    private var physicalMouseConnected = false
+    private val observedHardwareMice = mutableSetOf<Int>()
+    private var confirmedMouseBackend: MouseInputBackend? = null
+    private var nativePointerVerified = false
+    private val uhidControls = mutableListOf<View>()
+    private val inputDeviceListener = object : InputManager.InputDeviceListener {
+        override fun onInputDeviceAdded(deviceId: Int) = updatePhysicalMousePresence("added:$deviceId")
+        override fun onInputDeviceChanged(deviceId: Int) = updatePhysicalMousePresence("changed:$deviceId")
+        override fun onInputDeviceRemoved(deviceId: Int) = updatePhysicalMousePresence("removed:$deviceId")
+    }
 
     override fun onCreate(savedInstanceState: Bundle?) {
         super.onCreate(savedInstanceState)
@@ -72,13 +99,35 @@ class ViewerActivity : Activity(), SurfaceHolder.Callback {
         port = intent.getIntExtra(MainActivity.EXTRA_STREAM_PORT, 0)
         inputPort = intent.getIntExtra(MainActivity.EXTRA_STREAM_INPUT_PORT, 0)
         token = intent.getStringExtra(MainActivity.EXTRA_STREAM_TOKEN).orEmpty()
+        sessionId = intent.getStringExtra(MainActivity.EXTRA_SESSION_ID) ?: "unknown"
+        AdbDiagnostics.record(this, "Viewer session=$sessionId created videoPort=$port inputPort=$inputPort")
         if (displayId <= 0 || width <= 0 || height <= 0 || port !in 1..65535 ||
             inputPort !in 1..65535 || token.isBlank()
         ) {
             finish()
             return
         }
+        inputManager = getSystemService(InputManager::class.java)
         val pointerPreferences = getSharedPreferences(PointerSettings.PREFERENCES, MODE_PRIVATE)
+        touchOnlyWindowExperiment = pointerPreferences.getBoolean(
+            PointerSettings.EXPERIMENT_TOUCH_ONLY_WINDOW,
+            false
+        )
+        focusExperiment = pointerPreferences.getBoolean(PointerSettings.EXPERIMENT_NON_FOCUSABLE, false) &&
+            !touchOnlyWindowExperiment
+        compositionDiagnosticsEnabled = pointerPreferences.getBoolean(
+            PointerSettings.EXPERIMENT_COMPOSITION_DIAGNOSTICS,
+            false
+        )
+        if (focusExperiment) window.addFlags(WindowManager.LayoutParams.FLAG_NOT_FOCUSABLE)
+        AdbDiagnostics.record(
+            this,
+            "Viewer focus experiment=$focusExperiment touchOnlyWindowExperiment=$touchOnlyWindowExperiment " +
+                "compositionDiagnostics=$compositionDiagnosticsEnabled " +
+                "mouseBackend=${intent.getStringExtra(MainActivity.EXTRA_MOUSE_INPUT_BACKEND) ?: MouseInputBackend.MOTION.wireValue} " +
+                "viewerDisplay=${display?.displayId} dexDisplay=$displayId " +
+                "flags=${window.attributes.flags}"
+        )
         trackpad = TrackpadController(
             width,
             height,
@@ -94,9 +143,48 @@ class ViewerActivity : Activity(), SurfaceHolder.Callback {
             ).toFloat()
         )
         trackpadGestureDetector = GestureDetector(this, object : GestureDetector.SimpleOnGestureListener() {
-            override fun onDown(event: MotionEvent): Boolean = true
+            override fun onDown(event: MotionEvent): Boolean {
+                logGesture("onDown", event)
+                return true
+            }
+
+            override fun onShowPress(event: MotionEvent) {
+                logGesture("onShowPress", event)
+                super.onShowPress(event)
+            }
+
+            override fun onSingleTapUp(event: MotionEvent): Boolean {
+                logGesture("onSingleTapUp", event)
+                return super.onSingleTapUp(event)
+            }
+
+            override fun onContextClick(event: MotionEvent): Boolean {
+                logGesture("onContextClick", event)
+                return super.onContextClick(event)
+            }
+
+            override fun onScroll(
+                first: MotionEvent?,
+                event: MotionEvent,
+                distanceX: Float,
+                distanceY: Float
+            ): Boolean {
+                logGesture("onScroll", event)
+                return super.onScroll(first, event, distanceX, distanceY)
+            }
+
+            override fun onFling(
+                first: MotionEvent?,
+                event: MotionEvent,
+                velocityX: Float,
+                velocityY: Float
+            ): Boolean {
+                logGesture("onFling", event)
+                return super.onFling(first, event, velocityX, velocityY)
+            }
 
             override fun onSingleTapConfirmed(event: MotionEvent): Boolean {
+                logGesture("onSingleTapConfirmed", event)
                 val actions = trackpad.confirmSingleTap()
                 AdbDiagnostics.record(
                     this@ViewerActivity,
@@ -107,6 +195,7 @@ class ViewerActivity : Activity(), SurfaceHolder.Callback {
             }
 
             override fun onDoubleTap(event: MotionEvent): Boolean {
+                logGesture("onDoubleTap", event)
                 doubleTapCandidate = true
                 AdbDiagnostics.record(
                     this@ViewerActivity,
@@ -116,6 +205,7 @@ class ViewerActivity : Activity(), SurfaceHolder.Callback {
             }
 
             override fun onDoubleTapEvent(event: MotionEvent): Boolean {
+                logGesture("onDoubleTapEvent", event)
                 if (doubleTapCandidate && event.actionMasked == MotionEvent.ACTION_UP) {
                     doubleTapCandidate = false
                     val actions = trackpad.doubleClick()
@@ -129,6 +219,7 @@ class ViewerActivity : Activity(), SurfaceHolder.Callback {
             }
 
             override fun onLongPress(event: MotionEvent) {
+                logGesture("onLongPress", event)
                 doubleTapCandidate = false
                 val actions = trackpad.beginPrimaryHold()
                 AdbDiagnostics.record(
@@ -153,7 +244,37 @@ class ViewerActivity : Activity(), SurfaceHolder.Callback {
             FrameLayout.LayoutParams.MATCH_PARENT,
             FrameLayout.LayoutParams.MATCH_PARENT
         ))
+        root.addView(createUhidControls(), FrameLayout.LayoutParams(
+            FrameLayout.LayoutParams.WRAP_CONTENT,
+            FrameLayout.LayoutParams.WRAP_CONTENT,
+            Gravity.TOP or Gravity.START
+        ))
+        if (focusExperiment) {
+            root.addView(Button(this).apply {
+                text = getString(R.string.exit_focus_experiment)
+                setOnClickListener { finish() }
+            }, FrameLayout.LayoutParams(
+                FrameLayout.LayoutParams.WRAP_CONTENT,
+                FrameLayout.LayoutParams.WRAP_CONTENT,
+                Gravity.TOP or Gravity.END
+            ))
+        }
         setContentView(root)
+        updatePhysicalMousePresence("viewer-created")
+        if (touchOnlyWindowExperiment) {
+            root.addOnAttachStateChangeListener(object : View.OnAttachStateChangeListener {
+                override fun onViewAttachedToWindow(view: View) {
+                    view.removeOnAttachStateChangeListener(this)
+                    view.post {
+                        if (!isFinishing && !isDestroyed && touchInputWindow == null) {
+                            attachTouchOnlyInputWindow()
+                        }
+                    }
+                }
+
+                override fun onViewDetachedFromWindow(view: View) = Unit
+            })
+        }
         root.addOnLayoutChangeListener { view, _, _, _, _, _, _, _, _ ->
             if (view.width <= 0 || view.height <= 0) return@addOnLayoutChangeListener
             val scale = minOf(view.width.toFloat() / width, view.height.toFloat() / height)
@@ -167,12 +288,32 @@ class ViewerActivity : Activity(), SurfaceHolder.Callback {
 
     override fun onResume() {
         super.onResume()
+        AdbDiagnostics.record(this, "Viewer session=$sessionId resumed")
+        if (!inputDeviceListenerRegistered) {
+            inputManager.registerInputDeviceListener(inputDeviceListener, Handler(Looper.getMainLooper()))
+            inputDeviceListenerRegistered = true
+        }
+        updatePhysicalMousePresence("resume")
         hideSystemBars()
+    }
+
+    override fun onPause() {
+        AdbDiagnostics.record(this, "Viewer session=$sessionId paused")
+        if (inputDeviceListenerRegistered) {
+            inputManager.unregisterInputDeviceListener(inputDeviceListener)
+            inputDeviceListenerRegistered = false
+        }
+        super.onPause()
     }
 
     override fun onWindowFocusChanged(hasFocus: Boolean) {
         super.onWindowFocusChanged(hasFocus)
         if (hasFocus) hideSystemBars()
+        AdbDiagnostics.record(
+            this,
+            "Viewer window focus=$hasFocus viewerDisplay=${display?.displayId} dexDisplay=$displayId " +
+                "uptime=${android.os.SystemClock.uptimeMillis()}"
+        )
     }
 
     override fun surfaceCreated(holder: SurfaceHolder) {
@@ -192,7 +333,10 @@ class ViewerActivity : Activity(), SurfaceHolder.Callback {
     }
 
     override fun onDestroy() {
+        AdbDiagnostics.record(this, "Viewer session=$sessionId destroyed finishing=$isFinishing")
         inputStopped.set(true)
+        touchInputWindow?.let { runCatching { windowManager.removeView(it) } }
+        touchInputWindow = null
         stopStream()
         inputWriter.close()
         inputThread?.interrupt()
@@ -218,6 +362,7 @@ class ViewerActivity : Activity(), SurfaceHolder.Callback {
             var socket: Socket? = null
             var heartbeat: ScheduledFuture<*>? = null
             try {
+                AdbDiagnostics.record(applicationContext, "Viewer session=$sessionId connecting inputPort=$inputPort")
                 socket = Socket().apply {
                     connect(
                         java.net.InetSocketAddress(InetAddress.getByAddress(byteArrayOf(127, 0, 0, 1)), inputPort),
@@ -230,12 +375,14 @@ class ViewerActivity : Activity(), SurfaceHolder.Callback {
                 output.write((token + "\n").toByteArray(Charsets.US_ASCII))
                 output.flush()
                 val reader = socket.getInputStream().bufferedReader(Charsets.UTF_8)
-                val readiness = reader.readLine()
-                check(InputServiceProtocol.isReady(readiness, displayId)) {
-                    "Input service readiness failed: ${readiness ?: "server closed before READY"}"
+                var startupBackend: MouseInputBackend? = null
+                InputServiceProtocol.awaitReady(reader, displayId) { message ->
+                    AdbDiagnostics.record(applicationContext, message)
+                    InputServiceProtocol.reportedBackend(message)?.let { startupBackend = it }
                 }
                 if (!inputWriter.attach(socket)) return
-                AdbDiagnostics.record(applicationContext, "Input service READY for display=$displayId")
+                startupBackend?.let { backend -> runOnUiThread { setConfirmedMouseBackend(backend) } }
+                AdbDiagnostics.record(applicationContext, "Viewer session=$sessionId input service READY for display=$displayId port=$inputPort")
                 retryDelayMs = 500L
                 runOnUiThread {
                     if (!inputStopped.get()) sendInput("H ${trackpad.cursorX.toInt()} ${trackpad.cursorY.toInt()}")
@@ -251,6 +398,9 @@ class ViewerActivity : Activity(), SurfaceHolder.Callback {
                     } ?: error("Input service closed the connection.")
                     if (message == PONG) continue
                     AdbDiagnostics.record(applicationContext, message)
+                    InputServiceProtocol.reportedBackend(message)?.let { backend ->
+                        runOnUiThread { setConfirmedMouseBackend(backend) }
+                    }
                     if (message.startsWith("INPUT: Input service stopped") ||
                         message.startsWith("INPUT: Input injector initialization failed")
                     ) error(message)
@@ -264,6 +414,7 @@ class ViewerActivity : Activity(), SurfaceHolder.Callback {
                     socket?.let(inputWriter::detach)
                     runCatching { socket?.close() }
                     runOnUiThread {
+                        setConfirmedMouseBackend(null)
                         if (::cursor.isInitialized) cursor.resetAfterDisconnect()
                     }
                     try {
@@ -277,6 +428,7 @@ class ViewerActivity : Activity(), SurfaceHolder.Callback {
                 heartbeat?.cancel(true)
                 socket?.let(inputWriter::detach)
                 runCatching { socket?.close() }
+                AdbDiagnostics.record(applicationContext, "Viewer session=$sessionId input socket closed port=$inputPort")
             }
         }
     }
@@ -285,12 +437,98 @@ class ViewerActivity : Activity(), SurfaceHolder.Callback {
         inputWriter.send(command)
     }
 
+    private fun logGesture(name: String, event: MotionEvent) {
+        AdbDiagnostics.record(
+            this,
+            "GestureDetector $name action=${event.action} pointers=${event.pointerCount} " +
+                "downTime=${event.downTime} eventTime=${event.eventTime}"
+        )
+    }
+
+    private fun attachTouchOnlyInputWindow() {
+        val input = object : View(this) {
+            override fun onTouchEvent(event: MotionEvent): Boolean = cursor.onTouchEvent(event)
+            override fun onHoverEvent(event: MotionEvent): Boolean = cursor.onHoverEvent(event)
+            override fun onGenericMotionEvent(event: MotionEvent): Boolean =
+                cursor.onGenericMotionEvent(event)
+
+            override fun onWindowFocusChanged(hasFocus: Boolean) {
+                super.onWindowFocusChanged(hasFocus)
+                AdbDiagnostics.record(
+                    this@ViewerActivity,
+                    "Touch-only input window focus=$hasFocus viewerDisplay=${display?.displayId} dexDisplay=$displayId " +
+                        "uptime=${android.os.SystemClock.uptimeMillis()}"
+                )
+            }
+        }
+        val overlay = FrameLayout(this).apply {
+            addView(input, FrameLayout.LayoutParams(
+                FrameLayout.LayoutParams.MATCH_PARENT,
+                FrameLayout.LayoutParams.MATCH_PARENT
+            ))
+            addView(createUhidControls(), FrameLayout.LayoutParams(
+                FrameLayout.LayoutParams.WRAP_CONTENT,
+                FrameLayout.LayoutParams.WRAP_CONTENT,
+                Gravity.TOP or Gravity.START
+            ))
+            addView(Button(this@ViewerActivity).apply {
+                text = getString(R.string.exit_focus_experiment)
+                isFocusable = false
+                isFocusableInTouchMode = false
+                setOnClickListener { finish() }
+            }, FrameLayout.LayoutParams(
+                FrameLayout.LayoutParams.WRAP_CONTENT,
+                FrameLayout.LayoutParams.WRAP_CONTENT,
+                Gravity.TOP or Gravity.END
+            ))
+        }
+        val params = WindowManager.LayoutParams(
+            WindowManager.LayoutParams.MATCH_PARENT,
+            WindowManager.LayoutParams.MATCH_PARENT,
+            WindowManager.LayoutParams.TYPE_APPLICATION_PANEL,
+            WindowManager.LayoutParams.FLAG_NOT_FOCUSABLE or
+                WindowManager.LayoutParams.FLAG_NOT_TOUCH_MODAL,
+            PixelFormat.TRANSLUCENT
+        ).apply {
+            gravity = Gravity.TOP or Gravity.START
+            token = window.decorView.windowToken
+            title = "Nomad DEX touch-only input"
+        }
+        try {
+            windowManager.addView(overlay, params)
+            touchInputWindow = overlay
+            AdbDiagnostics.record(
+                this,
+                "Touch-only input window attached flags=${params.flags} type=${params.type} " +
+                    "viewerWindowFlags=${window.attributes.flags} viewerDisplay=${display?.displayId} dexDisplay=$displayId"
+            )
+        } catch (failure: Throwable) {
+            AdbDiagnostics.record(
+                this,
+                "Touch-only input window attach failed ${failure.javaClass.simpleName}: ${failure.message}"
+            )
+            android.widget.Toast.makeText(
+                this,
+                R.string.touch_only_input_unavailable,
+                android.widget.Toast.LENGTH_LONG
+            ).show()
+        }
+    }
+
     private fun mapToDesktop(x: Float, y: Float, viewWidth: Float, viewHeight: Float): Pair<Int, Int> {
         val point = DesktopViewport(width, height, viewWidth, viewHeight).map(x, y)
         return point.x to point.y
     }
 
     private inner class CursorView : View(this@ViewerActivity) {
+        private var customCursorVisible = true
+
+        fun setCustomCursorVisible(visible: Boolean) {
+            if (customCursorVisible == visible) return
+            customCursorVisible = visible
+            invalidate()
+        }
+
         fun resetAfterDisconnect() {
             trackpad.cancel()
             physicalButtons.clear()
@@ -313,6 +551,7 @@ class ViewerActivity : Activity(), SurfaceHolder.Callback {
 
         override fun onDraw(canvas: Canvas) {
             super.onDraw(canvas)
+            if (!customCursorVisible) return
             val scale = minOf(width.toFloat() / this@ViewerActivity.width, height.toFloat() / this@ViewerActivity.height)
             val left = (width - this@ViewerActivity.width * scale) / 2f
             val top = (height - this@ViewerActivity.height * scale) / 2f
@@ -333,6 +572,7 @@ class ViewerActivity : Activity(), SurfaceHolder.Callback {
         }
 
         override fun onHoverEvent(event: MotionEvent): Boolean {
+            notePhysicalMouseEvent(event)
             val (x, y) = mapToDesktop(event.x, event.y, width.toFloat(), height.toFloat())
             trackpad.movePhysicalPointer(x, y)
             invalidate()
@@ -341,7 +581,19 @@ class ViewerActivity : Activity(), SurfaceHolder.Callback {
         }
 
         override fun onTouchEvent(event: MotionEvent): Boolean {
-            if (event.isFromSource(InputDevice.SOURCE_MOUSE)) return handlePhysicalMouse(event)
+            if (event.isFromSource(InputDevice.SOURCE_MOUSE)) {
+                notePhysicalMouseEvent(event)
+                return handlePhysicalMouse(event)
+            }
+            AdbDiagnostics.record(
+                this@ViewerActivity,
+                "Trackpad touch action=${event.action} masked=${event.actionMasked} index=${event.actionIndex} " +
+                    "pointers=${event.pointerCount} downTime=${event.downTime} eventTime=${event.eventTime} " +
+                    "x=${event.x} y=${event.y} ignored=$ignoreTouchUntilUp"
+            )
+            if (compositionDiagnosticsEnabled && event.actionMasked == MotionEvent.ACTION_DOWN) {
+                sendInput("F TOUCH ${event.eventTime}")
+            }
             if (ignoreTouchUntilUp && event.actionMasked != MotionEvent.ACTION_UP &&
                 event.actionMasked != MotionEvent.ACTION_CANCEL && event.actionMasked != MotionEvent.ACTION_DOWN
             ) return true
@@ -399,6 +651,7 @@ class ViewerActivity : Activity(), SurfaceHolder.Callback {
         }
 
         override fun onGenericMotionEvent(event: MotionEvent): Boolean {
+            notePhysicalMouseEvent(event)
             if (event.isFromSource(InputDevice.SOURCE_MOUSE) &&
                 event.actionMasked in MotionEvent.ACTION_BUTTON_PRESS..MotionEvent.ACTION_BUTTON_RELEASE
             ) {
@@ -459,6 +712,91 @@ class ViewerActivity : Activity(), SurfaceHolder.Callback {
 
     private fun dispatchPointerActions(actions: List<PointerAction>) = actions.forEach(::dispatchPointerAction)
 
+    private fun updatePhysicalMousePresence(reason: String) {
+        val devices = InputDevice.getDeviceIds().asSequence()
+            .mapNotNull { InputDevice.getDevice(it) }
+            .map(::mouseDeviceInfo)
+            .toList()
+        val connected = devices.any { it.isHardwareMouse }
+        observedHardwareMice.retainAll(devices.filter { it.isHardwareMouse }.map { it.id }.toSet())
+        physicalMouseConnected = connected
+        AdbDiagnostics.record(
+            this,
+            "Physical mouse presence=$connected reason=$reason deviceCount=${devices.size}"
+        )
+        devices.forEach { device ->
+            AdbDiagnostics.record(this, "Input device $device classification=${device.classification}")
+        }
+        updateCustomCursorVisibility()
+    }
+
+    private fun mouseDeviceInfo(device: InputDevice) = MouseDeviceInfo(
+        id = device.id,
+        name = device.name,
+        descriptor = device.descriptor,
+        vendorId = device.vendorId,
+        productId = device.productId,
+        sources = device.sources,
+        external = device.isExternal,
+        virtual = device.isVirtual,
+        enabled = device.isEnabled,
+        mouseSource = device.supportsSource(InputDevice.SOURCE_MOUSE)
+    )
+
+    private fun notePhysicalMouseEvent(event: MotionEvent) {
+        if (!event.isFromSource(InputDevice.SOURCE_MOUSE)) return
+        val device = InputDevice.getDevice(event.deviceId)?.let(::mouseDeviceInfo) ?: return
+        if (device.isHardwareMouse && observedHardwareMice.add(device.id)) {
+            AdbDiagnostics.record(
+                this,
+                "Hardware mouse input observed device=$device classification=${device.classification}"
+            )
+            if (!physicalMouseConnected) updatePhysicalMousePresence("hardware-activity:${device.id}")
+        }
+    }
+
+    private fun setConfirmedMouseBackend(backend: MouseInputBackend?) {
+        if (backend != MouseInputBackend.UHID || confirmedMouseBackend != backend) {
+            nativePointerVerified = false
+        }
+        confirmedMouseBackend = backend
+        uhidControls.forEach { it.visibility = if (backend == MouseInputBackend.UHID) View.VISIBLE else View.GONE }
+        updateCustomCursorVisibility()
+    }
+
+    private fun createUhidControls(): View = LinearLayout(this).apply {
+        orientation = LinearLayout.HORIZONTAL
+        visibility = if (confirmedMouseBackend == MouseInputBackend.UHID) View.VISIBLE else View.GONE
+        addView(Button(this@ViewerActivity).apply {
+            text = getString(R.string.uhid_confirm)
+            isFocusable = false
+            setOnClickListener {
+                if (physicalMouseConnected) {
+                    android.widget.Toast.makeText(this@ViewerActivity, "Disconnect the physical mouse before confirming UHID.", android.widget.Toast.LENGTH_LONG).show()
+                } else if (confirmedMouseBackend == MouseInputBackend.UHID) {
+                    nativePointerVerified = true
+                    AdbDiagnostics.record(this@ViewerActivity, "UHID native DeX movement and click confirmed by user; not independently verified")
+                    updateCustomCursorVisibility()
+                }
+            }
+        })
+        addView(Button(this@ViewerActivity).apply {
+            text = getString(R.string.uhid_fallback)
+            isFocusable = false
+            setOnClickListener {
+                AdbDiagnostics.record(this@ViewerActivity, "UHID Motion fallback requested by user")
+                sendInput("MOTION_FALLBACK")
+            }
+        })
+        uhidControls.add(this)
+    }
+
+    private fun updateCustomCursorVisibility() {
+        if (::cursor.isInitialized) {
+            cursor.setCustomCursorVisible(customCursorVisible(physicalMouseConnected, confirmedMouseBackend, nativePointerVerified))
+        }
+    }
+
     private fun dispatchPointerAction(action: PointerAction) {
         val command = when (action.type) {
             PointerAction.Type.HOVER -> "H ${action.x} ${action.y}"
@@ -476,22 +814,46 @@ class ViewerActivity : Activity(), SurfaceHolder.Callback {
                 "cursor=${action.x},${action.y} display=$displayId command=$command")
         }
         sendInput(command)
+        if (compositionDiagnosticsEnabled && action.type == PointerAction.Type.HOVER) {
+            requestCompositionSnapshot()
+        }
+        if (compositionDiagnosticsEnabled &&
+            action.type == PointerAction.Type.UP && action.button == MouseButton.SECONDARY
+        ) {
+            sendInput("F SECONDARY ${android.os.SystemClock.uptimeMillis()}")
+        }
         if (::cursor.isInitialized) cursor.invalidate()
+    }
+
+    private fun requestCompositionSnapshot() {
+        val now = android.os.SystemClock.uptimeMillis()
+        if (now - lastCompositionSnapshotAt < COMPOSITION_SNAPSHOT_INTERVAL_MS) return
+        lastCompositionSnapshotAt = now
+        sendInput("F HOVER $now")
     }
 
     private fun decodeStream(surface: Surface, stream: VideoStream) {
         var decoder: MediaCodec? = null
+        var framesReceived = 0L
+        var framesRendered = 0L
+        var lastFrameDiagnosticAt = 0L
         val socket = Socket()
         try {
             stream.socket = socket
             if (stream.stopped.get()) return
+            AdbDiagnostics.record(applicationContext, "Viewer session=$sessionId connecting videoPort=$port")
             socket.connect(java.net.InetSocketAddress(InetAddress.getByAddress(byteArrayOf(127, 0, 0, 1)), port), 5_000)
+            AdbDiagnostics.record(applicationContext, "Viewer session=$sessionId video connected port=$port")
             socket.tcpNoDelay = true
             DataOutputStream(socket.getOutputStream()).apply {
                 write((token + "\n").toByteArray(Charsets.US_ASCII))
                 flush()
             }
             val input = DataInputStream(socket.getInputStream())
+            val backpressure = DecoderBackpressure(
+                nowMillis = android.os.SystemClock::uptimeMillis,
+                waitMillis = Thread::sleep
+            )
             while (!stream.stopped.get()) {
                 when (val type = input.readInt()) {
                     1 -> {
@@ -521,13 +883,29 @@ class ViewerActivity : Activity(), SurfaceHolder.Callback {
                         val bytes = ByteArray(size)
                         input.readFully(bytes)
                         val codec = decoder ?: error("Video stream did not send codec configuration.")
-                        val inputIndex = codec.dequeueInputBuffer(10_000)
-                        check(inputIndex >= 0) { "Video decoder input queue is busy." }
+                        val inputIndex = backpressure.acquireInputBuffer(
+                            MediaCodec.INFO_TRY_AGAIN_LATER,
+                            stream.stopped::get,
+                            codec::dequeueInputBuffer
+                        ) { framesRendered += drainDecoder(codec) }
                         val buffer = codec.getInputBuffer(inputIndex) ?: error("Decoder input buffer unavailable.")
                         buffer.clear()
+                        check(buffer.remaining() >= bytes.size) {
+                            "Video access unit (${bytes.size} bytes) exceeds decoder input capacity (${buffer.remaining()} bytes)."
+                        }
                         buffer.put(bytes)
                         codec.queueInputBuffer(inputIndex, 0, bytes.size, presentationTimeUs, flags)
-                        drainDecoder(codec)
+                        framesReceived++
+                        framesRendered += drainDecoder(codec)
+                        val now = android.os.SystemClock.uptimeMillis()
+                        if (compositionDiagnosticsEnabled && now - lastFrameDiagnosticAt >= FRAME_DIAGNOSTIC_INTERVAL_MS) {
+                            lastFrameDiagnosticAt = now
+                            AdbDiagnostics.record(
+                                applicationContext,
+                                "Viewer video stream active display=$displayId received=$framesReceived " +
+                                "releasedToSurface=$framesRendered ptsUs=$presentationTimeUs"
+                            )
+                        }
                     }
                     else -> error("Unknown video stream message $type.")
                 }
@@ -535,6 +913,12 @@ class ViewerActivity : Activity(), SurfaceHolder.Callback {
         } catch (failure: Exception) {
             if (!stream.stopped.get()) runOnUiThread {
                 if (!stream.stopped.get()) {
+                    AdbDiagnostics.record(applicationContext, "Viewer session=$sessionId video failure: ${failure.javaClass.simpleName}: ${failure.message}")
+                    val reason = ViewerFailureDetails.fromThrowable(failure)
+                    setResult(
+                        RESULT_CONNECTION_FAILED,
+                        Intent().putExtra(ViewerFailureDetails.EXTRA_FAILURE, reason)
+                    )
                     android.widget.Toast.makeText(
                         this,
                         "DeX viewer disconnected: ${failure.message ?: "connection lost"}",
@@ -547,16 +931,31 @@ class ViewerActivity : Activity(), SurfaceHolder.Callback {
             runCatching { decoder?.stop() }
             runCatching { decoder?.release() }
             runCatching { socket.close() }
+            AdbDiagnostics.record(applicationContext, "Viewer session=$sessionId video socket closed")
         }
     }
 
-    private fun drainDecoder(codec: MediaCodec) {
+    private fun drainDecoder(codec: MediaCodec): Long {
         val info = MediaCodec.BufferInfo()
-        while (true) {
+        var rendered = 0L
+        repeat(MAX_OUTPUT_BUFFERS_PER_DRAIN) {
             val outputIndex = codec.dequeueOutputBuffer(info, 0)
-            if (outputIndex < 0) return
-            codec.releaseOutputBuffer(outputIndex, true)
+            when (outputIndex) {
+                MediaCodec.INFO_TRY_AGAIN_LATER -> return rendered
+                MediaCodec.INFO_OUTPUT_FORMAT_CHANGED -> {
+                    AdbDiagnostics.record(applicationContext, "Video decoder output format changed: ${codec.outputFormat}")
+                }
+                MediaCodec.INFO_OUTPUT_BUFFERS_CHANGED -> Unit
+                else -> if (outputIndex >= 0) {
+                    codec.releaseOutputBuffer(outputIndex, true)
+                    rendered++
+                } else {
+                    error("Unexpected decoder output status $outputIndex.")
+                }
+            }
         }
+        AdbDiagnostics.record(applicationContext, "Video decoder output drain yielded after $MAX_OUTPUT_BUFFERS_PER_DRAIN buffers")
+        return rendered
     }
 
     private fun stopStream() {
@@ -583,5 +982,12 @@ class ViewerActivity : Activity(), SurfaceHolder.Callback {
                 View.SYSTEM_UI_FLAG_LAYOUT_FULLSCREEN or
                 View.SYSTEM_UI_FLAG_LAYOUT_HIDE_NAVIGATION
             )
+    }
+
+    companion object {
+        const val RESULT_CONNECTION_FAILED = Activity.RESULT_FIRST_USER
+        private const val COMPOSITION_SNAPSHOT_INTERVAL_MS = 3_000L
+        private const val FRAME_DIAGNOSTIC_INTERVAL_MS = 5_000L
+        private const val MAX_OUTPUT_BUFFERS_PER_DRAIN = 64
     }
 }

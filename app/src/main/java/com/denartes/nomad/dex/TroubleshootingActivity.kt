@@ -1,40 +1,32 @@
 package com.denartes.nomad.dex
 
 import android.app.Activity
+import android.content.ClipData
+import android.content.ClipboardManager
 import android.content.Intent
+import android.graphics.BitmapFactory
 import android.net.Uri
 import android.os.Build
 import android.os.Bundle
 import android.provider.Settings
 import android.view.Gravity
 import android.widget.Button
+import android.widget.CheckBox
 import android.widget.EditText
+import android.widget.ImageView
 import android.widget.LinearLayout
 import android.widget.ScrollView
 import android.widget.SeekBar
 import android.widget.TextView
 import android.widget.Toast
+import java.io.File
 
 class TroubleshootingActivity : Activity() {
+    private var diagnostics = ""
+
     override fun onCreate(savedInstanceState: Bundle?) {
         super.onCreate(savedInstanceState)
-        val diagnostics = buildString {
-            appendLine("Android: ${Build.VERSION.RELEASE} (API ${Build.VERSION.SDK_INT})")
-            appendLine("Device: ${Build.MANUFACTURER} ${Build.MODEL}")
-            appendLine("Local network access: ${permissionStatus(EXTRA_LOCAL_NETWORK_ALLOWED)}")
-            appendLine("Notifications: ${permissionStatus(EXTRA_NOTIFICATIONS_ALLOWED)}")
-            appendLine("Local ADB identity present: ${intent.getBooleanExtra(EXTRA_IDENTITY_PRESENT, false)}")
-            appendLine("Pairing exchange: ${pairingStatus()}")
-            appendLine("Pairing port: ${formatPort(EXTRA_PAIRING_PORT)}")
-            appendLine("Connection port: ${formatPort(EXTRA_CONNECTION_PORT)}")
-            appendLine()
-            appendLine("Latest status: ${intent.getStringExtra(EXTRA_STATUS) ?: "No diagnostic status available."}")
-            append("Last failure: ${intent.getStringExtra(EXTRA_LAST_FAILURE) ?: "None"}")
-            appendLine()
-            appendLine()
-            appendLine("Recent ADB diagnostics:")
-            AdbDiagnostics.read(this@TroubleshootingActivity).forEach { appendLine(it) }
-        }
+        diagnostics = buildDiagnostics()
 
         val content = LinearLayout(this).apply {
             orientation = LinearLayout.VERTICAL
@@ -45,11 +37,165 @@ class TroubleshootingActivity : Activity() {
             textSize = 24f
         })
         content.addView(TextView(this).apply {
+            text = getString(R.string.diagnostics_privacy_warning)
+        })
+        content.addView(Button(this).apply {
+            text = getString(R.string.copy_diagnostics)
+            setOnClickListener {
+                diagnostics = buildDiagnostics()
+                val clipboard = getSystemService(ClipboardManager::class.java)
+                clipboard.setPrimaryClip(ClipData.newPlainText("Nomad DEX diagnostics", diagnostics))
+                Toast.makeText(this@TroubleshootingActivity, R.string.diagnostics_copied, Toast.LENGTH_SHORT).show()
+            }
+        })
+        content.addView(Button(this).apply {
+            text = getString(R.string.save_diagnostics)
+            setOnClickListener {
+                diagnostics = buildDiagnostics()
+                startActivityForResult(
+                    Intent(Intent.ACTION_CREATE_DOCUMENT).apply {
+                        addCategory(Intent.CATEGORY_OPENABLE)
+                        type = "text/plain"
+                        putExtra(Intent.EXTRA_TITLE, "nomad-dex-diagnostics.txt")
+                    },
+                    SAVE_DIAGNOSTICS
+                )
+            }
+        })
+        if (intent.getBooleanExtra(EXTRA_CAPTURE_AVAILABLE, false)) {
+            content.addView(Button(this).apply {
+                text = getString(R.string.capture_source_display)
+                setOnClickListener {
+                    setResult(RESULT_OK, Intent().putExtra(EXTRA_CAPTURE_DISPLAY_SCREENSHOT, true))
+                    finish()
+                }
+            })
+        }
+        val capture = currentCapture()
+        if (capture != null) {
+            content.addView(TextView(this).apply {
+                text = getString(R.string.capture_privacy_warning)
+            })
+            content.addView(TextView(this).apply {
+                text = getString(
+                    R.string.capture_preview_description,
+                    capture.width,
+                    capture.height,
+                    capture.displayId,
+                    android.text.format.DateFormat.format("yyyy-MM-dd HH:mm:ss", capture.capturedAt)
+                )
+            })
+            val preview = ImageView(this).apply {
+                val options = BitmapFactory.Options().apply { inJustDecodeBounds = true }
+                BitmapFactory.decodeFile(capture.file.absolutePath, options)
+                if (options.outWidth > 0 && options.outHeight > 0) {
+                    val maxPreviewDimension = 900
+                    options.inSampleSize = maxOf(
+                        1,
+                        maxOf(options.outWidth, options.outHeight) / maxPreviewDimension
+                    )
+                    options.inJustDecodeBounds = false
+                    setImageBitmap(BitmapFactory.decodeFile(capture.file.absolutePath, options))
+                }
+                adjustViewBounds = true
+                scaleType = ImageView.ScaleType.FIT_CENTER
+                maxHeight = 480.dp
+                maxWidth = resources.displayMetrics.widthPixels
+            }
+            content.addView(preview, matchWidth())
+            content.addView(Button(this).apply {
+                text = getString(R.string.save_source_display_capture)
+                setOnClickListener {
+                    startActivityForResult(
+                        Intent(Intent.ACTION_CREATE_DOCUMENT).apply {
+                            addCategory(Intent.CATEGORY_OPENABLE)
+                            type = "image/png"
+                            putExtra(Intent.EXTRA_TITLE, "nomad-dex-source-display.png")
+                        },
+                        SAVE_CAPTURE
+                    )
+                }
+            })
+        }
+        val pointerSettings = getSharedPreferences(PointerSettings.PREFERENCES, MODE_PRIVATE)
+        content.addView(CheckBox(this).apply {
+            text = getString(R.string.experiment_non_focusable)
+            isChecked = pointerSettings.getBoolean(PointerSettings.EXPERIMENT_NON_FOCUSABLE, false) &&
+                !pointerSettings.getBoolean(PointerSettings.EXPERIMENT_TOUCH_ONLY_WINDOW, false)
+            setOnCheckedChangeListener { _, checked ->
+                pointerSettings.edit()
+                    .putBoolean(PointerSettings.EXPERIMENT_NON_FOCUSABLE, checked)
+                    .putBoolean(
+                        PointerSettings.EXPERIMENT_TOUCH_ONLY_WINDOW,
+                        if (checked) false else pointerSettings.getBoolean(
+                            PointerSettings.EXPERIMENT_TOUCH_ONLY_WINDOW,
+                            false
+                        )
+                    )
+                    .apply()
+            }
+        })
+        content.addView(TextView(this).apply {
+            text = getString(R.string.experiment_non_focusable_warning)
+        })
+        content.addView(CheckBox(this).apply {
+            text = getString(R.string.experiment_touch_only_window)
+            isChecked = pointerSettings.getBoolean(PointerSettings.EXPERIMENT_TOUCH_ONLY_WINDOW, false)
+            setOnCheckedChangeListener { _, checked ->
+                pointerSettings.edit()
+                    .putBoolean(PointerSettings.EXPERIMENT_TOUCH_ONLY_WINDOW, checked)
+                    .putBoolean(
+                        PointerSettings.EXPERIMENT_NON_FOCUSABLE,
+                        if (checked) false else pointerSettings.getBoolean(
+                            PointerSettings.EXPERIMENT_NON_FOCUSABLE,
+                            false
+                        )
+                    )
+                    .apply()
+            }
+        })
+        content.addView(TextView(this).apply {
+            text = getString(R.string.experiment_touch_only_window_warning)
+        })
+        content.addView(CheckBox(this).apply {
+            text = getString(R.string.experiment_composition_diagnostics)
+            isChecked = pointerSettings.getBoolean(PointerSettings.EXPERIMENT_COMPOSITION_DIAGNOSTICS, false)
+            setOnCheckedChangeListener { _, checked ->
+                pointerSettings.edit()
+                    .putBoolean(PointerSettings.EXPERIMENT_COMPOSITION_DIAGNOSTICS, checked)
+                    .apply()
+            }
+        })
+        content.addView(TextView(this).apply {
+            text = getString(R.string.experiment_composition_diagnostics_warning)
+        })
+        content.addView(CheckBox(this).apply {
+            text = getString(R.string.experiment_uhid_mouse)
+            isChecked = pointerSettings.getBoolean(PointerSettings.EXPERIMENT_UHID_MOUSE, false)
+            setOnCheckedChangeListener { _, checked ->
+                pointerSettings.edit()
+                    .putBoolean(PointerSettings.EXPERIMENT_UHID_MOUSE, checked)
+                    .apply()
+            }
+        })
+        content.addView(TextView(this).apply {
+            text = getString(R.string.experiment_uhid_mouse_warning)
+        })
+        content.addView(CheckBox(this).apply {
+            text = getString(R.string.experiment_uhid_auto)
+            isChecked = pointerSettings.getBoolean(PointerSettings.EXPERIMENT_UHID_AUTO, false)
+            setOnCheckedChangeListener { _, checked ->
+                pointerSettings.edit().putBoolean(PointerSettings.EXPERIMENT_UHID_AUTO, checked).apply()
+            }
+        })
+        content.addView(TextView(this).apply {
+            text = getString(R.string.experiment_uhid_auto_warning)
+        })
+        content.addView(TextView(this).apply {
             text = diagnostics
             textSize = 15f
             setPadding(0, 20.dp, 0, 20.dp)
         })
-        val pointerSettings = getSharedPreferences(PointerSettings.PREFERENCES, MODE_PRIVATE)
         addSensitivityControl(
             content,
             pointerSettings,
@@ -134,6 +280,89 @@ class TroubleshootingActivity : Activity() {
         content.gravity = Gravity.CENTER_VERTICAL
         setContentView(ScrollView(this).apply { addView(content) })
     }
+
+    private fun buildDiagnostics(): String = buildString {
+        appendLine("Android: ${Build.VERSION.RELEASE} (API ${Build.VERSION.SDK_INT})")
+        appendLine("Device: ${Build.MANUFACTURER} ${Build.MODEL}")
+        appendLine("Local network access: ${permissionStatus(EXTRA_LOCAL_NETWORK_ALLOWED)}")
+        appendLine("Notifications: ${permissionStatus(EXTRA_NOTIFICATIONS_ALLOWED)}")
+        appendLine("Local ADB identity present: ${intent.getBooleanExtra(EXTRA_IDENTITY_PRESENT, false)}")
+        appendLine("Pairing exchange: ${pairingStatus()}")
+        appendLine("Pairing port: ${formatPort(EXTRA_PAIRING_PORT)}")
+        appendLine("Connection port: ${formatPort(EXTRA_CONNECTION_PORT)}")
+        currentCapture()?.let { capture ->
+            appendLine(
+                "Last source display capture: display=${capture.displayId} ${capture.width}x${capture.height} " +
+                    "bytes=${capture.bytes} at=${capture.capturedAt}"
+            )
+        }
+        appendLine()
+        appendLine("Latest status: ${intent.getStringExtra(EXTRA_STATUS) ?: "No diagnostic status available."}")
+        append("Last failure: ${intent.getStringExtra(EXTRA_LAST_FAILURE) ?: "None"}")
+        appendLine()
+        appendLine()
+        appendLine("Recent ADB diagnostics:")
+        AdbDiagnostics.read(this@TroubleshootingActivity).forEach { appendLine(it) }
+    }
+
+    @Deprecated("Deprecated in Android")
+    override fun onActivityResult(requestCode: Int, resultCode: Int, data: Intent?) {
+        super.onActivityResult(requestCode, resultCode, data)
+        if (requestCode == SAVE_CAPTURE && resultCode == RESULT_OK) {
+            val saved = data?.data?.let(::saveCapture) ?: false
+            Toast.makeText(
+                this,
+                if (saved) R.string.capture_saved else R.string.capture_save_failed,
+                Toast.LENGTH_LONG
+            ).show()
+            return
+        }
+        if (requestCode != SAVE_DIAGNOSTICS || resultCode != RESULT_OK) return
+        val uri = data?.data ?: return
+        val saved = runCatching {
+            val output = contentResolver.openOutputStream(uri) ?: error("Unable to open diagnostics file")
+            output.bufferedWriter(Charsets.UTF_8).use { it.write(diagnostics) }
+        }.isSuccess
+        Toast.makeText(
+            this,
+            if (saved) R.string.diagnostics_saved else R.string.diagnostics_save_failed,
+            Toast.LENGTH_LONG
+        ).show()
+    }
+
+    private fun saveCapture(uri: Uri): Boolean = runCatching {
+        val capture = currentCapture() ?: error("No source display capture is available.")
+        val output = contentResolver.openOutputStream(uri) ?: error("Unable to open capture destination.")
+        capture.file.inputStream().use { input ->
+            output.use { input.copyTo(it) }
+        }
+    }.isSuccess
+
+    private fun currentCapture(): Capture? {
+        val preferences = getSharedPreferences(CAPTURE_PREFERENCES, MODE_PRIVATE)
+        val file = preferences.getString(CAPTURE_FILE, null)?.let(::File)?.takeIf(File::isFile) ?: return null
+        val width = preferences.getInt(CAPTURE_WIDTH, 0)
+        val height = preferences.getInt(CAPTURE_HEIGHT, 0)
+        val displayId = preferences.getInt(CAPTURE_DISPLAY_ID, -1)
+        if (width <= 0 || height <= 0 || displayId <= 0) return null
+        return Capture(
+            file,
+            width,
+            height,
+            preferences.getLong(CAPTURE_BYTES, file.length()),
+            displayId,
+            preferences.getLong(CAPTURED_AT, file.lastModified())
+        )
+    }
+
+    private data class Capture(
+        val file: File,
+        val width: Int,
+        val height: Int,
+        val bytes: Long,
+        val displayId: Int,
+        val capturedAt: Long
+    )
 
     private fun pairingStatus(): String =
         when (intent.getStringExtra(EXTRA_PAIRING_EVIDENCE)) {
@@ -235,6 +464,17 @@ class TroubleshootingActivity : Activity() {
     private val Int.dp: Int get() = (this * resources.displayMetrics.density).toInt()
 
     companion object {
+        const val CAPTURE_PREFERENCES = "diagnostic_screenshot"
+        const val CAPTURE_FILE = "file"
+        const val CAPTURE_WIDTH = "width"
+        const val CAPTURE_HEIGHT = "height"
+        const val CAPTURE_BYTES = "bytes"
+        const val CAPTURE_DISPLAY_ID = "display_id"
+        const val CAPTURED_AT = "captured_at"
+        const val EXTRA_CAPTURE_AVAILABLE = "com.denartes.nomad.dex.TROUBLESHOOTING_CAPTURE_AVAILABLE"
+        const val EXTRA_CAPTURE_DISPLAY_SCREENSHOT = "com.denartes.nomad.dex.TROUBLESHOOTING_CAPTURE_DISPLAY"
+        private const val SAVE_DIAGNOSTICS = 1
+        private const val SAVE_CAPTURE = 2
         private const val INVALID_PORT = -1
         private const val PORT_PREFERENCES = "troubleshooting_ports"
         private const val MANUAL_PAIRING_PORT = "manual_pairing_port"

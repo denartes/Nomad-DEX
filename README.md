@@ -102,8 +102,12 @@ updates and preserve that installation's data and pairing identity.
 | Two-finger vertical swipe | Scroll the DeX desktop. |
 
 The cursor is a visible white desktop arrow with a black outline. It stays at
-its desktop position when a finger is lifted. Touch-slop and scroll sensitivity
-can be adjusted in Troubleshooting.
+its desktop position when a finger is lifted. The custom arrow is hidden while
+an enabled external mouse is detected so it does not duplicate DeX's native
+mouse cursor; internal, disabled, virtual and NomadDEX UHID devices are not
+counted as physical mice. Android device metadata is a heuristic and does not
+confirm which display a mouse controls. Touchscreen trackpad input remains
+available. Touch-slop and scroll sensitivity can be adjusted in Troubleshooting.
 
 ## Mouse, keyboard, and session behavior
 
@@ -113,6 +117,72 @@ are not forwarded. DeX continues separately from the viewer surface; returning
 to the app recreates the video surface and reconnects the viewer where the
 session and local helper remain available. Stop DeX explicitly to terminate the
 session.
+
+Troubleshooting contains an off-by-default **Experimental: non-focusable touch
+viewer** setting for investigating context-menu dismissal. It takes effect the
+next time the viewer opens and may prevent keyboard or system navigation input
+and affect immersive mode or desktop previews. The alternative **Experimental:
+separate non-focusable touch layer** keeps the ViewerActivity window focusable
+and forwards touchscreen, mouse, and scroll input through a transparent,
+touchable application-panel window that cannot take focus. The two focus
+experiments are mutually exclusive. The alternative leaves the existing
+keyboard forwarding handler on the focusable viewer window while testing
+whether trackpad touches can avoid taking DeX focus.
+
+Separately enable **Experimental: display composition diagnostics** to collect
+best-effort window-focus, SurfaceFlinger layer-name/composition-state, and
+video-frame snapshots during trackpad use. This option takes effect when the
+viewer next opens and works in either focus mode, so normal and non-focusable
+behavior can be compared. Layer names are sampled while the cursor moves (at
+most once every three seconds) and compared with the first snapshot to
+highlight changes; Android may not expose all display composition details.
+These snapshots may include application and window names. Use **Exit
+experiment**, disable the selected focus experiment in Troubleshooting, and
+stop and restart the session to return to the normal viewer. Turn off
+composition diagnostics when the comparison is complete. Review diagnostics
+before sharing them: focus and layer snapshots may include window and
+application names.
+
+Troubleshooting also has an off-by-default **Experimental: virtual UHID mouse
+input** setting. When enabled for a new session, the privileged shell service
+tries to create a `/dev/uhid` mouse and associate it with the active DeX display
+using Android 15's display-association API. Its UHID event format follows the
+Linux UHID interface and scrcpy's Android 15 approach in
+[PR #6009](https://github.com/Genymobile/scrcpy/pull/6009). Trackpad movement,
+clicks, dragging and scrolling are sent through that device; keyboard
+forwarding remains on the existing path. Relative movement follows Android's
+mouse pointer speed and acceleration settings, so use the native DeX cursor as
+the visual position for clicks. If creation, permissions, display association,
+or Android device recognition fails, the session records the reason and uses
+MotionEvent input instead. An additional off-by-default **allow native UHID
+display routing** option skips the explicit display association; Samsung then
+chooses the pointer destination. Disconnect physical mice, test native DeX
+cursor movement and a harmless click, and select **Native cursor and click
+work** only after observing both. Until then the custom cursor remains visible
+and may not match the native cursor position; select **Use Motion fallback**
+if the test fails. This can be tested together with the separate
+non-focusable touch-layer experiment. Samsung Wireless DeX pointer-flow behavior
+may vary; scrcpy
+[issue #6451](https://github.com/Genymobile/scrcpy/issues/6451) reports pointer
+recentering and a freeze/reboot when Flow pointer is used on Android 16, with a
+later scrcpy change suspected but not confirmed as the cause. Test pointer-flow
+cautiously. Disable the UHID setting and restart the session to return to
+MotionEvent input.
+
+The shell records targeted input viewport and physical/virtual mouse information,
+including on recognition failure before destroying the device. These diagnostics
+can contain device identifiers; review them before sharing.
+Recognition and association-call success do not prove that the native cursor
+is visible or routed to the intended display.
+
+While a DeX session is running, Troubleshooting can capture a PNG screenshot
+directly from the active DeX display through the privileged shell service.
+Review the image preview, then save it with **Save source display PNG**. Compare
+this source-display image with the viewer during a taskbar preview to determine
+whether black pixels are already present in the captured DeX display or appear
+later in the viewer pipeline. Captures are stored in the app cache (up to three
+recent images) and are not included in exported text diagnostics. The screenshot
+may contain private on-screen content; review it before saving or sharing.
 
 ## Architecture
 
@@ -173,6 +243,12 @@ no private key belongs in this repository.
 - **Viewer or input unavailable:** Return to the app, try its reconnect/start
   flow, and review Troubleshooting diagnostics. Do not assume a successful APK
   build proves hardware input works.
+- **Collecting input diagnostics:** Reproduce the interaction, return to
+  Troubleshooting, and use **Copy diagnostics** or **Save diagnostics**. The
+  recent history includes touch, gesture, injected mouse events, and input device
+  names, descriptors and identifiers. Review it for device or network information
+  before sharing. An accepted asynchronous
+  injection indicates it was queued, not necessarily delivered to a window.
 - **DeX display not found or ambiguous:** Confirm the device/firmware is
   compatible. The app deliberately refuses to guess between multiple candidate
   displays.
