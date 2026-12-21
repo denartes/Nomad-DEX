@@ -290,9 +290,10 @@ Issues and pull requests can be submitted through GitHub. Support for configurat
 
 Nomad DEX builds upon the work of the open-source community.
 
-- [ScrcpyDeX](https://github.com/Aureliano021/ScrcpyDex) — upstream DeX activation mechanism.
-- [WADB](https://github.com/trinadhthatakula/WADB) — integrated Wireless debugging discovery, pairing and ADB connectivity.
-- [scrcpy](https://github.com/Genymobile/scrcpy) — technical reference for Android display and input mechanisms.
+- [Dextop](https://github.com/NarYuki/Dextop) by Narito Yuki (NarYuki) — inspiration for running DeX directly on the phone.
+- [ScrcpyDeX](https://github.com/Aureliano021/ScrcpyDex) by Aureliano Peixoto and contributors — upstream DeX activation mechanism adapted for Nomad DEX.
+- [scrcpy](https://github.com/Genymobile/scrcpy) by Romain Vimont (rom1v) and contributors — technical reference for Android display capture, streaming and input handling.
+- [WADB](https://github.com/trinadhthatakula/WADB) by Trinadh Thatakula — integrated Wireless debugging discovery, pairing and ADB connectivity.
 
 Third-party copyright and attribution information is documented in [NOTICE](NOTICE) and [LICENSE-THIRD-PARTY](LICENSE-THIRD-PARTY).
 
