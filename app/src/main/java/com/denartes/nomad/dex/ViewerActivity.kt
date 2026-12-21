@@ -6,9 +6,12 @@ import android.graphics.Canvas
 import android.graphics.Paint
 import android.graphics.Path
 import android.graphics.PixelFormat
+import android.hardware.input.InputManager
 import android.media.MediaCodec
 import android.media.MediaFormat
 import android.os.Bundle
+import android.os.Handler
+import android.os.Looper
 import android.view.Gravity
 import android.view.GestureDetector
 import android.view.InputDevice
@@ -72,6 +75,14 @@ class ViewerActivity : Activity(), SurfaceHolder.Callback {
     private var compositionDiagnosticsEnabled = false
     private var lastCompositionSnapshotAt = 0L
     private var touchInputWindow: View? = null
+    private lateinit var inputManager: InputManager
+    private var inputDeviceListenerRegistered = false
+    private var physicalMouseConnected = false
+    private val inputDeviceListener = object : InputManager.InputDeviceListener {
+        override fun onInputDeviceAdded(deviceId: Int) = updatePhysicalMousePresence("added:$deviceId")
+        override fun onInputDeviceChanged(deviceId: Int) = updatePhysicalMousePresence("changed:$deviceId")
+        override fun onInputDeviceRemoved(deviceId: Int) = updatePhysicalMousePresence("removed:$deviceId")
+    }
 
     override fun onCreate(savedInstanceState: Bundle?) {
         super.onCreate(savedInstanceState)
@@ -87,6 +98,7 @@ class ViewerActivity : Activity(), SurfaceHolder.Callback {
             finish()
             return
         }
+        inputManager = getSystemService(InputManager::class.java)
         val pointerPreferences = getSharedPreferences(PointerSettings.PREFERENCES, MODE_PRIVATE)
         touchOnlyWindowExperiment = pointerPreferences.getBoolean(
             PointerSettings.EXPERIMENT_TOUCH_ONLY_WINDOW,
@@ -260,7 +272,20 @@ class ViewerActivity : Activity(), SurfaceHolder.Callback {
 
     override fun onResume() {
         super.onResume()
+        if (!inputDeviceListenerRegistered) {
+            inputManager.registerInputDeviceListener(inputDeviceListener, Handler(Looper.getMainLooper()))
+            inputDeviceListenerRegistered = true
+        }
+        updatePhysicalMousePresence("resume")
         hideSystemBars()
+    }
+
+    override fun onPause() {
+        if (inputDeviceListenerRegistered) {
+            inputManager.unregisterInputDeviceListener(inputDeviceListener)
+            inputDeviceListenerRegistered = false
+        }
+        super.onPause()
     }
 
     override fun onWindowFocusChanged(hasFocus: Boolean) {
@@ -464,6 +489,14 @@ class ViewerActivity : Activity(), SurfaceHolder.Callback {
     }
 
     private inner class CursorView : View(this@ViewerActivity) {
+        private var customCursorVisible = true
+
+        fun setCustomCursorVisible(visible: Boolean) {
+            if (customCursorVisible == visible) return
+            customCursorVisible = visible
+            invalidate()
+        }
+
         fun resetAfterDisconnect() {
             trackpad.cancel()
             physicalButtons.clear()
@@ -486,6 +519,7 @@ class ViewerActivity : Activity(), SurfaceHolder.Callback {
 
         override fun onDraw(canvas: Canvas) {
             super.onDraw(canvas)
+            if (!customCursorVisible) return
             val scale = minOf(width.toFloat() / this@ViewerActivity.width, height.toFloat() / this@ViewerActivity.height)
             val left = (width - this@ViewerActivity.width * scale) / 2f
             val top = (height - this@ViewerActivity.height * scale) / 2f
@@ -506,6 +540,7 @@ class ViewerActivity : Activity(), SurfaceHolder.Callback {
         }
 
         override fun onHoverEvent(event: MotionEvent): Boolean {
+            notePhysicalMouseEvent(event)
             val (x, y) = mapToDesktop(event.x, event.y, width.toFloat(), height.toFloat())
             trackpad.movePhysicalPointer(x, y)
             invalidate()
@@ -514,7 +549,10 @@ class ViewerActivity : Activity(), SurfaceHolder.Callback {
         }
 
         override fun onTouchEvent(event: MotionEvent): Boolean {
-            if (event.isFromSource(InputDevice.SOURCE_MOUSE)) return handlePhysicalMouse(event)
+            if (event.isFromSource(InputDevice.SOURCE_MOUSE)) {
+                notePhysicalMouseEvent(event)
+                return handlePhysicalMouse(event)
+            }
             AdbDiagnostics.record(
                 this@ViewerActivity,
                 "Trackpad touch action=${event.action} masked=${event.actionMasked} index=${event.actionIndex} " +
@@ -581,6 +619,7 @@ class ViewerActivity : Activity(), SurfaceHolder.Callback {
         }
 
         override fun onGenericMotionEvent(event: MotionEvent): Boolean {
+            notePhysicalMouseEvent(event)
             if (event.isFromSource(InputDevice.SOURCE_MOUSE) &&
                 event.actionMasked in MotionEvent.ACTION_BUTTON_PRESS..MotionEvent.ACTION_BUTTON_RELEASE
             ) {
@@ -640,6 +679,35 @@ class ViewerActivity : Activity(), SurfaceHolder.Callback {
     }
 
     private fun dispatchPointerActions(actions: List<PointerAction>) = actions.forEach(::dispatchPointerAction)
+
+    private fun updatePhysicalMousePresence(reason: String) {
+        val mice = InputDevice.getDeviceIds().asSequence()
+            .mapNotNull { InputDevice.getDevice(it) }
+            .filter { !it.isVirtual && it.supportsSource(InputDevice.SOURCE_MOUSE) }
+            .toList()
+        val connected = mice.isNotEmpty()
+        if (physicalMouseConnected != connected || reason == "resume") {
+            physicalMouseConnected = connected
+            AdbDiagnostics.record(
+                this,
+                "Physical mouse presence=$connected reason=$reason " +
+                    "devices=${mice.joinToString { "${it.id}(sources=${it.sources})" }}"
+            )
+        }
+        if (::cursor.isInitialized) cursor.setCustomCursorVisible(!physicalMouseConnected)
+    }
+
+    private fun notePhysicalMouseEvent(event: MotionEvent) {
+        if (!event.isFromSource(InputDevice.SOURCE_MOUSE)) return
+        if (!physicalMouseConnected) {
+            physicalMouseConnected = true
+            AdbDiagnostics.record(
+                this,
+                "Physical mouse input observed device=${event.deviceId}; hiding custom cursor"
+            )
+        }
+        if (::cursor.isInitialized) cursor.setCustomCursorVisible(false)
+    }
 
     private fun dispatchPointerAction(action: PointerAction) {
         val command = when (action.type) {

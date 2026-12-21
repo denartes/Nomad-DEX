@@ -102,8 +102,10 @@ updates and preserve that installation's data and pairing identity.
 | Two-finger vertical swipe | Scroll the DeX desktop. |
 
 The cursor is a visible white desktop arrow with a black outline. It stays at
-its desktop position when a finger is lifted. Touch-slop and scroll sensitivity
-can be adjusted in Troubleshooting.
+its desktop position when a finger is lifted. The custom arrow is hidden while
+a physical mouse is connected so it does not duplicate DeX's native mouse
+cursor; touchscreen trackpad input remains available. Touch-slop and scroll
+sensitivity can be adjusted in Troubleshooting.
 
 ## Mouse, keyboard, and session behavior
 
