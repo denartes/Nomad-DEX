@@ -51,6 +51,12 @@ data class StartupState(
 )
 
 object StartupStateMachine {
+    fun canEvaluateStartup(stage: StartupStage, operationRunning: Boolean): Boolean =
+        !operationRunning && stage !in setOf(
+            StartupStage.IDLE, StartupStage.FAILED, StartupStage.RUNNING, StartupStage.STOPPING,
+            StartupStage.STARTING_PRIVILEGED_SERVICE, StartupStage.STARTING_DESKTOP_STREAM
+        )
+
     fun canAcceptPairingCode(stage: StartupStage): Boolean =
         stage == StartupStage.IDLE ||
             stage == StartupStage.WAITING_FOR_PAIRING_SERVICE ||

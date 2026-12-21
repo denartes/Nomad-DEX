@@ -41,6 +41,8 @@ object ShellEntry {
                 val operation = line.substringAfter(':', "")
                 try {
                     val command = operation.split(':')
+                    val started = android.os.SystemClock.uptimeMillis()
+                    System.err.println("Nomad DEX shell request id=$id operation=${command.first()} started=$started")
                     val result = when (command.first()) {
                         "START" -> service.start(
                             command.getOrNull(1)?.toIntOrNull() ?: 0,
@@ -70,6 +72,7 @@ object ShellEntry {
                         }
                         else -> error("Unsupported privileged operation.")
                     }
+                    System.err.println("Nomad DEX shell request id=$id operation=${command.first()} completed elapsedMs=${android.os.SystemClock.uptimeMillis() - started}")
                     respond(id, "OK", result)
                 } catch (failure: Throwable) {
                     System.err.println("Nomad DEX request ${operation.substringBefore(':')} failed:\n${stackTrace(failure)}")
@@ -158,6 +161,7 @@ object ShellEntry {
 
         @Synchronized
         fun stop() {
+            System.err.println("Nomad DEX session cleanup requested display=$desktopDisplayId")
             streamer?.stop()
             streamer = null
             restoreResolution()
@@ -168,17 +172,15 @@ object ShellEntry {
         @Synchronized
         fun startStream(mouseBackend: MouseInputBackend): String {
             check(desktopDisplayId > 0) { "Start the DeX session before opening its viewer." }
-            streamer?.stop()
             val display = displayManager.displays().singleOrNull { it.id == desktopDisplayId }
                 ?: error("The active DeX desktop display disappeared.")
-            val next = RemoteDisplayStreamer(
-                displayManager,
-                display.id,
-                display.width,
-                display.height,
-                mouseBackend
+            val next = streamer ?: RemoteDisplayStreamer(
+                displayManager, display.id, display.width, display.height, mouseBackend
+            ).also { streamer = it }
+            System.err.println(
+                "Nomad DEX stream endpoints display=${display.id} videoPort=${next.port} " +
+                    "inputPort=${next.inputPort} requested=$mouseBackend active=${next.mouseBackendName}"
             )
-            streamer = next
             val response = "${next.port}|${next.token}|${display.width}|${display.height}|${next.inputPort}"
             return if (next.mouseBackendName == MouseInputBackend.MOTION.wireValue) {
                 response

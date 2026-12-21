@@ -58,19 +58,27 @@ internal class RemoteDisplayStreamer(
 
     init {
         require(displayId > 0 && width > 0 && height > 0)
+        System.err.println("Nomad DEX stream creating display=$displayId videoPort=$port inputPort=$inputPort")
         val format = MediaFormat.createVideoFormat(MediaFormat.MIMETYPE_VIDEO_AVC, width, height).apply {
             setInteger(MediaFormat.KEY_COLOR_FORMAT, MediaCodecInfo.CodecCapabilities.COLOR_FormatSurface)
             setInteger(MediaFormat.KEY_BIT_RATE, maxOf(4_000_000, width * height * 4))
             setInteger(MediaFormat.KEY_FRAME_RATE, 30)
             setInteger(MediaFormat.KEY_I_FRAME_INTERVAL, 1)
         }
-        codec = MediaCodec.createEncoderByType(MediaFormat.MIMETYPE_VIDEO_AVC)
+        codec = try {
+            MediaCodec.createEncoderByType(MediaFormat.MIMETYPE_VIDEO_AVC)
+        } catch (failure: Throwable) {
+            server.close()
+            controlServer.close()
+            throw failure
+        }
         try {
             codec.configure(format, null, null, MediaCodec.CONFIGURE_FLAG_ENCODE)
             inputSurface = codec.createInputSurface()
             codec.start()
             mirror = displayManager.mirror(displayId, inputSurface!!, width, height)
         } catch (failure: Throwable) {
+            runCatching { mirror?.release() }
             runCatching { inputSurface?.release() }
             runCatching { codec.release() }
             server.close()
@@ -101,10 +109,12 @@ internal class RemoteDisplayStreamer(
             isDaemon = true
             start()
         }
+        System.err.println("Nomad DEX stream listeners bound display=$displayId videoPort=$port inputPort=$inputPort")
     }
 
     fun stop() {
         if (!stopped.compareAndSet(false, true)) return
+        System.err.println("Nomad DEX stream closing display=$displayId videoPort=$port inputPort=$inputPort reason=session-stop")
         runCatching { server.close() }
         runCatching { controlServer.close() }
         runCatching { inputClients.close() }

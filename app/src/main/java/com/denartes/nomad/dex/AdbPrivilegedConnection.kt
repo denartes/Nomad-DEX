@@ -471,10 +471,16 @@ class AdbPrivilegedConnection(
         val id = requestIds.incrementAndGet()
         val result = CompletableFuture<String>()
         synchronized(pending) { pending[id] = result }
+        AdbDiagnostics.record(appContext, "Privileged request id=$id operation=${operation.substringBefore(':')} started timeoutSeconds=$timeoutSeconds")
         try {
             terminal?.sendLine("$id:$operation")
                 ?: error("The shell service is not connected.")
-            result.get(timeoutSeconds, TimeUnit.SECONDS)
+            result.get(timeoutSeconds, TimeUnit.SECONDS).also {
+                AdbDiagnostics.record(appContext, "Privileged request id=$id operation=${operation.substringBefore(':')} completed")
+            }
+        } catch (failure: Exception) {
+            AdbDiagnostics.record(appContext, "Privileged request id=$id operation=${operation.substringBefore(':')} failed: ${failure.javaClass.simpleName}")
+            throw failure
         } finally {
             synchronized(pending) { pending.remove(id) }
         }

@@ -164,6 +164,13 @@ later scrcpy change suspected but not confirmed as the cause. Test pointer-flow
 cautiously. Disable the UHID setting and restart the session to return to
 MotionEvent input.
 
+If UHID recognition fails, the shell records input-device inventories and
+best-effort kernel events and system input diagnostics before destroying the
+device. These diagnostics can contain device identifiers, application and
+window names, and system log entries; review and redact them before sharing.
+Recognition and association-call success do not prove that the native cursor
+is visible or routed to the intended display.
+
 While a DeX session is running, Troubleshooting can capture a PNG screenshot
 directly from the active DeX display through the privileged shell service.
 Review the image preview, then save it with **Save source display PNG**. Compare

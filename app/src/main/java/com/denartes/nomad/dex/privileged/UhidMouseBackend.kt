@@ -31,17 +31,23 @@ internal class UhidMouseBackend(
         require(displayId > 0 && width > 0 && height > 0)
         require(displayUniqueId.isNotBlank()) { "The active DeX display has no unique ID." }
         require(inputPort.length <= 63)
+        val diagnostics = UhidDiagnostics(onDiagnostic)
+        var existingDeviceIds = emptySet<Int>()
         try {
-            val existingDeviceIds = waitForPreviousDeviceRemoval()
+            existingDeviceIds = waitForPreviousDeviceRemoval()
+            diagnostics.inventory("before-create", existingDeviceIds)
             updateAssociation(add = true)
             associationAdded = true
             deviceFile = RandomAccessFile("/dev/uhid", "rw")
-            write(UhidMouseProtocol.create2(UhidMouseProtocol.DEVICE_NAME, inputPort, 0x4e44, 0x4445))
+            val create = UhidMouseProtocol.create2(UhidMouseProtocol.DEVICE_NAME, inputPort, 0x4e44, 0x4445)
+            onDiagnostic("UHID CREATE2 structure bytes=${create.size} byteOrder=${ByteOrder.nativeOrder()} descriptor=${UhidMouseProtocol.reportDescriptor.joinToString("") { "%02x".format(it.toInt() and 0xff) }}")
+            write(create)
             onDiagnostic(
-                "UHID CREATE2 accepted inputPort=$inputPort display=$displayId " +
+                "UHID CREATE2 write completed bytes=${create.size} inputPort=$inputPort display=$displayId " +
                     "displayUniqueId=$displayUniqueId descriptorBytes=${UhidMouseProtocol.reportDescriptor.size}"
             )
-            val device = awaitAndroidRecognition(existingDeviceIds)
+            diagnostics.inventory("after-create", existingDeviceIds)
+            val device = awaitAndroidRecognition(existingDeviceIds, diagnostics)
             onDiagnostic(
                 "UHID Android recognition confirmed deviceId=${device.id} name=${device.name} " +
                     "sources=${device.sources} descriptor=${device.descriptor} " +
@@ -51,9 +57,20 @@ internal class UhidMouseBackend(
                 "UHID mouse backend active display=$displayId displayUniqueId=$displayUniqueId inputPort=$inputPort"
             )
         } catch (failure: Throwable) {
+            runCatching { deviceFile?.fd?.let(diagnostics::pollEvents) }
+            diagnostics.inventory("before-destroy", existingDeviceIds)
+            if (deviceFile != null) diagnostics.captureSystemState()
             closeResources()
+            try {
+                Thread.sleep(300)
+            } catch (_: InterruptedException) {
+                Thread.currentThread().interrupt()
+            }
+            diagnostics.inventory("after-destroy", existingDeviceIds)
             val cause = (failure as? InvocationTargetException)?.targetException ?: failure
             throw IllegalStateException("UHID mouse initialization failed: ${cause.message ?: cause.javaClass.simpleName}", cause)
+        } finally {
+            diagnostics.close()
         }
     }
 
@@ -136,9 +153,15 @@ internal class UhidMouseBackend(
         error("A prior NomadDEX UHID mouse is still enumerated by Android.")
     }
 
-    private fun awaitAndroidRecognition(existingDeviceIds: Set<Int>): InputDevice {
+    private fun awaitAndroidRecognition(existingDeviceIds: Set<Int>, diagnostics: UhidDiagnostics): InputDevice {
         val deadline = SystemClock.uptimeMillis() + DEVICE_RECOGNITION_TIMEOUT_MS
+        var nextInventory = 0L
         do {
+            val now = SystemClock.uptimeMillis()
+            if (now >= nextInventory) {
+                diagnostics.inventory("await-recognition", existingDeviceIds)
+                nextInventory = now + 1000
+            }
             val device = InputDevice.getDeviceIds().asSequence()
                 .mapNotNull { InputDevice.getDevice(it) }
                 .firstOrNull {

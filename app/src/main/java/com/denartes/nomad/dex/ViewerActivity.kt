@@ -45,6 +45,7 @@ class ViewerActivity : Activity(), SurfaceHolder.Callback {
     private var port = 0
     private var inputPort = 0
     private var token = ""
+    private var sessionId = "unknown"
     private class VideoStream {
         val stopped = AtomicBoolean(false)
         @Volatile var socket: Socket? = null
@@ -94,6 +95,8 @@ class ViewerActivity : Activity(), SurfaceHolder.Callback {
         port = intent.getIntExtra(MainActivity.EXTRA_STREAM_PORT, 0)
         inputPort = intent.getIntExtra(MainActivity.EXTRA_STREAM_INPUT_PORT, 0)
         token = intent.getStringExtra(MainActivity.EXTRA_STREAM_TOKEN).orEmpty()
+        sessionId = intent.getStringExtra(MainActivity.EXTRA_SESSION_ID) ?: "unknown"
+        AdbDiagnostics.record(this, "Viewer session=$sessionId created videoPort=$port inputPort=$inputPort")
         if (displayId <= 0 || width <= 0 || height <= 0 || port !in 1..65535 ||
             inputPort !in 1..65535 || token.isBlank()
         ) {
@@ -276,6 +279,7 @@ class ViewerActivity : Activity(), SurfaceHolder.Callback {
 
     override fun onResume() {
         super.onResume()
+        AdbDiagnostics.record(this, "Viewer session=$sessionId resumed")
         if (!inputDeviceListenerRegistered) {
             inputManager.registerInputDeviceListener(inputDeviceListener, Handler(Looper.getMainLooper()))
             inputDeviceListenerRegistered = true
@@ -285,6 +289,7 @@ class ViewerActivity : Activity(), SurfaceHolder.Callback {
     }
 
     override fun onPause() {
+        AdbDiagnostics.record(this, "Viewer session=$sessionId paused")
         if (inputDeviceListenerRegistered) {
             inputManager.unregisterInputDeviceListener(inputDeviceListener)
             inputDeviceListenerRegistered = false
@@ -319,6 +324,7 @@ class ViewerActivity : Activity(), SurfaceHolder.Callback {
     }
 
     override fun onDestroy() {
+        AdbDiagnostics.record(this, "Viewer session=$sessionId destroyed finishing=$isFinishing")
         inputStopped.set(true)
         touchInputWindow?.let { runCatching { windowManager.removeView(it) } }
         touchInputWindow = null
@@ -347,6 +353,7 @@ class ViewerActivity : Activity(), SurfaceHolder.Callback {
             var socket: Socket? = null
             var heartbeat: ScheduledFuture<*>? = null
             try {
+                AdbDiagnostics.record(applicationContext, "Viewer session=$sessionId connecting inputPort=$inputPort")
                 socket = Socket().apply {
                     connect(
                         java.net.InetSocketAddress(InetAddress.getByAddress(byteArrayOf(127, 0, 0, 1)), inputPort),
@@ -366,7 +373,7 @@ class ViewerActivity : Activity(), SurfaceHolder.Callback {
                 }
                 if (!inputWriter.attach(socket)) return
                 startupBackend?.let { backend -> runOnUiThread { setConfirmedMouseBackend(backend) } }
-                AdbDiagnostics.record(applicationContext, "Input service READY for display=$displayId")
+                AdbDiagnostics.record(applicationContext, "Viewer session=$sessionId input service READY for display=$displayId port=$inputPort")
                 retryDelayMs = 500L
                 runOnUiThread {
                     if (!inputStopped.get()) sendInput("H ${trackpad.cursorX.toInt()} ${trackpad.cursorY.toInt()}")
@@ -412,6 +419,7 @@ class ViewerActivity : Activity(), SurfaceHolder.Callback {
                 heartbeat?.cancel(true)
                 socket?.let(inputWriter::detach)
                 runCatching { socket?.close() }
+                AdbDiagnostics.record(applicationContext, "Viewer session=$sessionId input socket closed port=$inputPort")
             }
         }
     }
@@ -788,7 +796,9 @@ class ViewerActivity : Activity(), SurfaceHolder.Callback {
         try {
             stream.socket = socket
             if (stream.stopped.get()) return
+            AdbDiagnostics.record(applicationContext, "Viewer session=$sessionId connecting videoPort=$port")
             socket.connect(java.net.InetSocketAddress(InetAddress.getByAddress(byteArrayOf(127, 0, 0, 1)), port), 5_000)
+            AdbDiagnostics.record(applicationContext, "Viewer session=$sessionId video connected port=$port")
             socket.tcpNoDelay = true
             DataOutputStream(socket.getOutputStream()).apply {
                 write((token + "\n").toByteArray(Charsets.US_ASCII))
@@ -848,6 +858,8 @@ class ViewerActivity : Activity(), SurfaceHolder.Callback {
         } catch (failure: Exception) {
             if (!stream.stopped.get()) runOnUiThread {
                 if (!stream.stopped.get()) {
+                    AdbDiagnostics.record(applicationContext, "Viewer session=$sessionId video failure: ${failure.javaClass.simpleName}: ${failure.message}")
+                    setResult(RESULT_CONNECTION_FAILED)
                     android.widget.Toast.makeText(
                         this,
                         "DeX viewer disconnected: ${failure.message ?: "connection lost"}",
@@ -860,6 +872,7 @@ class ViewerActivity : Activity(), SurfaceHolder.Callback {
             runCatching { decoder?.stop() }
             runCatching { decoder?.release() }
             runCatching { socket.close() }
+            AdbDiagnostics.record(applicationContext, "Viewer session=$sessionId video socket closed")
         }
     }
 
@@ -900,8 +913,9 @@ class ViewerActivity : Activity(), SurfaceHolder.Callback {
             )
     }
 
-    private companion object {
-        const val COMPOSITION_SNAPSHOT_INTERVAL_MS = 3_000L
-        const val FRAME_DIAGNOSTIC_INTERVAL_MS = 5_000L
+    companion object {
+        const val RESULT_CONNECTION_FAILED = Activity.RESULT_FIRST_USER
+        private const val COMPOSITION_SNAPSHOT_INTERVAL_MS = 3_000L
+        private const val FRAME_DIAGNOSTIC_INTERVAL_MS = 5_000L
     }
 }
