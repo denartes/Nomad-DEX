@@ -102,6 +102,10 @@ class MainActivity : Activity() {
         if (requestCode == VIEWER_REQUEST) {
             sessionDiagnostic("viewer returned result=$resultCode")
             if (resultCode == ViewerActivity.RESULT_CONNECTION_FAILED && state.stage == StartupStage.RUNNING) {
+                lastFailure = ViewerFailureDetails.forTroubleshooting(
+                    data?.getStringExtra(ViewerFailureDetails.EXTRA_FAILURE)
+                )
+                sessionDiagnostic("viewer failure preserved: $lastFailure")
                 transition(StartupEvent.STOP_REQUESTED)
                 worker.execute {
                     val cleanup = connection.stopSession()
@@ -109,7 +113,7 @@ class MainActivity : Activity() {
                         if (shuttingDown || isFinishing || isDestroyed) return@runOnUiThread
                         activeDisplayId = -1
                         sessionDiagnostic("viewer failure cleanup success=${cleanup.isSuccess}")
-                        fail("DeX viewer connection failed. Press Start DeX to retry.")
+                        fail("$lastFailure Press Start DeX to retry.")
                     }
                 }
             }

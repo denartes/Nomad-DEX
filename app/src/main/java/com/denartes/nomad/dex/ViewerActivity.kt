@@ -6,6 +6,7 @@ import android.graphics.Canvas
 import android.graphics.Paint
 import android.graphics.Path
 import android.graphics.PixelFormat
+import android.content.Intent
 import android.hardware.input.InputManager
 import android.media.MediaCodec
 import android.media.MediaFormat
@@ -805,6 +806,10 @@ class ViewerActivity : Activity(), SurfaceHolder.Callback {
                 flush()
             }
             val input = DataInputStream(socket.getInputStream())
+            val backpressure = DecoderBackpressure(
+                nowMillis = android.os.SystemClock::uptimeMillis,
+                waitMillis = Thread::sleep
+            )
             while (!stream.stopped.get()) {
                 when (val type = input.readInt()) {
                     1 -> {
@@ -834,10 +839,16 @@ class ViewerActivity : Activity(), SurfaceHolder.Callback {
                         val bytes = ByteArray(size)
                         input.readFully(bytes)
                         val codec = decoder ?: error("Video stream did not send codec configuration.")
-                        val inputIndex = codec.dequeueInputBuffer(10_000)
-                        check(inputIndex >= 0) { "Video decoder input queue is busy." }
+                        val inputIndex = backpressure.acquireInputBuffer(
+                            MediaCodec.INFO_TRY_AGAIN_LATER,
+                            stream.stopped::get,
+                            codec::dequeueInputBuffer
+                        ) { framesRendered += drainDecoder(codec) }
                         val buffer = codec.getInputBuffer(inputIndex) ?: error("Decoder input buffer unavailable.")
                         buffer.clear()
+                        check(buffer.remaining() >= bytes.size) {
+                            "Video access unit (${bytes.size} bytes) exceeds decoder input capacity (${buffer.remaining()} bytes)."
+                        }
                         buffer.put(bytes)
                         codec.queueInputBuffer(inputIndex, 0, bytes.size, presentationTimeUs, flags)
                         framesReceived++
@@ -859,7 +870,11 @@ class ViewerActivity : Activity(), SurfaceHolder.Callback {
             if (!stream.stopped.get()) runOnUiThread {
                 if (!stream.stopped.get()) {
                     AdbDiagnostics.record(applicationContext, "Viewer session=$sessionId video failure: ${failure.javaClass.simpleName}: ${failure.message}")
-                    setResult(RESULT_CONNECTION_FAILED)
+                    val reason = ViewerFailureDetails.fromThrowable(failure)
+                    setResult(
+                        RESULT_CONNECTION_FAILED,
+                        Intent().putExtra(ViewerFailureDetails.EXTRA_FAILURE, reason)
+                    )
                     android.widget.Toast.makeText(
                         this,
                         "DeX viewer disconnected: ${failure.message ?: "connection lost"}",
@@ -879,12 +894,24 @@ class ViewerActivity : Activity(), SurfaceHolder.Callback {
     private fun drainDecoder(codec: MediaCodec): Long {
         val info = MediaCodec.BufferInfo()
         var rendered = 0L
-        while (true) {
+        repeat(MAX_OUTPUT_BUFFERS_PER_DRAIN) {
             val outputIndex = codec.dequeueOutputBuffer(info, 0)
-            if (outputIndex < 0) return rendered
-            codec.releaseOutputBuffer(outputIndex, true)
-            rendered++
+            when (outputIndex) {
+                MediaCodec.INFO_TRY_AGAIN_LATER -> return rendered
+                MediaCodec.INFO_OUTPUT_FORMAT_CHANGED -> {
+                    AdbDiagnostics.record(applicationContext, "Video decoder output format changed: ${codec.outputFormat}")
+                }
+                MediaCodec.INFO_OUTPUT_BUFFERS_CHANGED -> Unit
+                else -> if (outputIndex >= 0) {
+                    codec.releaseOutputBuffer(outputIndex, true)
+                    rendered++
+                } else {
+                    error("Unexpected decoder output status $outputIndex.")
+                }
+            }
         }
+        AdbDiagnostics.record(applicationContext, "Video decoder output drain yielded after $MAX_OUTPUT_BUFFERS_PER_DRAIN buffers")
+        return rendered
     }
 
     private fun stopStream() {
@@ -917,5 +944,6 @@ class ViewerActivity : Activity(), SurfaceHolder.Callback {
         const val RESULT_CONNECTION_FAILED = Activity.RESULT_FIRST_USER
         private const val COMPOSITION_SNAPSHOT_INTERVAL_MS = 3_000L
         private const val FRAME_DIAGNOSTIC_INTERVAL_MS = 5_000L
+        private const val MAX_OUTPUT_BUFFERS_PER_DRAIN = 64
     }
 }
