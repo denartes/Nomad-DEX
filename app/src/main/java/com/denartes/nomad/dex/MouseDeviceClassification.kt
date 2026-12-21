@@ -27,5 +27,9 @@ internal data class MouseDeviceInfo(
     val isHardwareMouse: Boolean get() = classification == "external-mouse"
 }
 
-internal fun customCursorVisible(hardwareMousePresent: Boolean, confirmedBackend: MouseInputBackend?): Boolean =
-    !hardwareMousePresent && confirmedBackend != MouseInputBackend.UHID
+internal fun customCursorVisible(
+    hardwareMousePresent: Boolean,
+    confirmedBackend: MouseInputBackend?,
+    nativePointerVerified: Boolean = false
+): Boolean =
+    !hardwareMousePresent && !(confirmedBackend == MouseInputBackend.UHID && nativePointerVerified)

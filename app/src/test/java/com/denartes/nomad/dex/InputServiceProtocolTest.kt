@@ -24,6 +24,7 @@ class InputServiceProtocolTest {
     fun backendSelectionAcceptsOnlyKnownValues() {
         assertEquals(MouseInputBackend.MOTION, MouseInputBackend.fromWire("MOTION"))
         assertEquals(MouseInputBackend.UHID, MouseInputBackend.fromWire("UHID"))
+        assertEquals(MouseInputBackend.UHID_AUTO, MouseInputBackend.fromWire("UHID_AUTO"))
         assertThrows(IllegalStateException::class.java) {
             MouseInputBackend.fromWire("UNKNOWN")
         }

@@ -224,6 +224,7 @@ object PointerSettings {
     const val EXPERIMENT_TOUCH_ONLY_WINDOW = "experiment_touch_only_window"
     const val EXPERIMENT_COMPOSITION_DIAGNOSTICS = "experiment_composition_diagnostics"
     const val EXPERIMENT_UHID_MOUSE = "experiment_uhid_mouse"
+    const val EXPERIMENT_UHID_AUTO = "experiment_uhid_auto"
     const val DEFAULT_SENSITIVITY = 1f
     const val TOUCH_SLOP = "touch_slop"
     const val SCROLL_SLOP = "scroll_slop"

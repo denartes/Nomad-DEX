@@ -29,12 +29,21 @@ internal class UhidDiagnostics(private val report: (String) -> Unit) : AutoClose
     }
 
     private fun event(kind: String, id: Int) {
-        report("UHID input device event=$kind id=$id ${describe(InputDevice.getDevice(id))}")
+        val device = InputDevice.getDevice(id)
+        if (device == null || isRelevant(device)) {
+            report("UHID input device event=$kind id=$id ${describe(device)}")
+        }
     }
+
+    private fun isRelevant(device: InputDevice): Boolean =
+        device.name == UhidMouseProtocol.DEVICE_NAME ||
+            (device.isExternal && !device.isVirtual && device.supportsSource(InputDevice.SOURCE_MOUSE))
 
     fun inventory(stage: String, existing: Set<Int> = emptySet()) {
         runCatching {
-            val ids = InputDevice.getDeviceIds()
+            val ids = InputDevice.getDeviceIds().filter { id ->
+                InputDevice.getDevice(id)?.let(::isRelevant) == true
+            }
             report("UHID inventory stage=$stage count=${ids.size}")
             ids.forEach { id ->
                 val device = InputDevice.getDevice(id)
@@ -74,39 +83,69 @@ internal class UhidDiagnostics(private val report: (String) -> Unit) : AutoClose
         }.onFailure { report("UHID lifecycle event read unavailable: $it") }
     }
 
-    fun captureSystemState() {
-        val commands = listOf(
-            listOf("/system/bin/dumpsys", "input"),
-            listOf("/system/bin/logcat", "-d", "-t", "200", "-v", "brief"),
-            listOf("/system/bin/getevent", "-lp"),
-            listOf("/system/bin/ls", "-lZ", "/dev/uhid", "/sys/class/input")
-        )
-        val workers = commands.map { command ->
-            Thread({
+    fun captureViewports(displayId: Int, uniqueId: String) {
+        report("UHID target display id=$displayId uniqueId=$uniqueId")
+        runCatching {
+            val relevantIds = InputDevice.getDeviceIds().filter {
+                InputDevice.getDevice(it)?.let(::isRelevant) == true
+            }.toSet()
+            val process = ProcessBuilder("/system/bin/dumpsys", "input").redirectErrorStream(true).start()
+            val reader = Thread({
                 runCatching {
-                    val process = ProcessBuilder(command).redirectErrorStream(true).start()
-                    val reader = Thread({
-                        runCatching {
-                            process.inputStream.bufferedReader().useLines { lines ->
-                                val relevant = if (command[0].endsWith("logcat")) {
-                                    lines.filter { line ->
-                                        listOf("uhid", "InputReader", "EventHub", "Nomad", "InputManager")
-                                            .any { line.contains(it, ignoreCase = true) }
-                                    }
-                                } else lines
-                                relevant.take(300).forEach { report("UHID ${command[0].substringAfterLast('/')} $it") }
+                    var inViewports = false
+                    var count = 0
+                    var relevantDevice = false
+                    var deviceLines = 0
+                    val deviceHeader = Regex("^Device\\s+(\\d+):.*")
+                    process.inputStream.bufferedReader().useLines { lines ->
+                        lines.forEach { line ->
+                            val trimmed = line.trim()
+                            val deviceId = deviceHeader.matchEntire(trimmed)?.groupValues?.get(1)?.toIntOrNull()
+                            if (deviceId != null) {
+                                relevantDevice = deviceId in relevantIds
+                                if (relevantDevice && deviceLines++ < 60) report("UHID routing $trimmed")
+                            } else if (relevantDevice && deviceLines < 60 && listOf(
+                                    "DisplayId:", "Enabled:", "Mode:", "HasAssociatedDisplay:",
+                                    "AssociatedDisplay", "Sources:", "IsExternal:"
+                                ).any { trimmed.startsWith(it, ignoreCase = true) }
+                            ) {
+                                report("UHID routing $trimmed")
+                                deviceLines++
+                            }
+                            if (trimmed.startsWith("Viewports:", ignoreCase = true)) {
+                                inViewports = true
+                                relevantDevice = false
+                                report("UHID input viewport section $trimmed")
+                                if (trimmed.contains("displayId", ignoreCase = true) ||
+                                    trimmed.contains("uniqueId", ignoreCase = true)
+                                ) {
+                                    report("UHID viewport targetUniqueIdMatch=${trimmed.contains(uniqueId)}")
+                                    count++
+                                }
+                            } else if (inViewports && trimmed.isEmpty()) {
+                                inViewports = false
+                            } else if (inViewports && count < 30) {
+                                if (trimmed.contains("Viewport", ignoreCase = true) ||
+                                    trimmed.contains("displayId", ignoreCase = true) ||
+                                    trimmed.contains("uniqueId", ignoreCase = true) ||
+                                    trimmed.contains("type", ignoreCase = true) ||
+                                    trimmed.contains("active", ignoreCase = true)
+                                ) {
+                                    report("UHID input viewport targetUniqueIdMatch=${trimmed.contains(uniqueId)} ${trimmed.take(1200)}")
+                                    count++
+                                }
                             }
                         }
-                    }).apply { isDaemon = true; start() }
-                    if (!process.waitFor(1500, TimeUnit.MILLISECONDS)) {
-                        process.destroyForcibly()
-                        report("UHID ${command[0]} diagnostic timed out")
                     }
-                    reader.join(300)
-                }.onFailure { report("UHID diagnostic command ${command[0]} unavailable: $it") }
+                    if (count == 0) report("UHID input viewports unavailable or no viewport entries")
+                }.onFailure { report("UHID input viewport read unavailable: $it") }
             }).apply { isDaemon = true; start() }
-        }
-        workers.forEach { it.join(2000) }
+            if (!process.waitFor(1500, TimeUnit.MILLISECONDS)) {
+                process.destroyForcibly()
+                report("UHID input viewport diagnostics timed out")
+            }
+            reader.join(300)
+        }.onFailure { report("UHID input viewport diagnostics unavailable: $it") }
     }
 
     override fun close() {

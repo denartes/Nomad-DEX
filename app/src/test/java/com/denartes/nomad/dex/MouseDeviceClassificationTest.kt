@@ -42,7 +42,8 @@ class MouseDeviceClassificationTest {
     fun cursorVisibilityTracksConfirmedBackendAndHardwarePresence() {
         assertTrue(customCursorVisible(false, null))
         assertTrue(customCursorVisible(false, MouseInputBackend.MOTION))
-        assertFalse(customCursorVisible(false, MouseInputBackend.UHID))
+        assertTrue(customCursorVisible(false, MouseInputBackend.UHID))
+        assertFalse(customCursorVisible(false, MouseInputBackend.UHID, nativePointerVerified = true))
         assertTrue(customCursorVisible(false, MouseInputBackend.MOTION))
         assertFalse(customCursorVisible(true, MouseInputBackend.MOTION))
         assertTrue(customCursorVisible(false, MouseInputBackend.MOTION))

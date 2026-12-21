@@ -85,11 +85,17 @@ internal class RemoteDisplayStreamer(
             controlServer.close()
             throw failure
         }
-        if (requestedMouseBackend == MouseInputBackend.UHID) {
+        if (requestedMouseBackend != MouseInputBackend.MOTION) {
             runCatching {
                 val uniqueId = displayManager.uniqueId(displayId)
-                    ?: error("The active DeX display unique ID is unavailable.")
-                UhidMouseBackend(displayId, uniqueId, width, height, ::recordBackendDiagnostic)
+                    ?: if (requestedMouseBackend == MouseInputBackend.UHID) {
+                        error("The active DeX display unique ID is unavailable.")
+                    } else "unavailable"
+                UhidMouseBackend(
+                    displayId, uniqueId, width, height,
+                    requestedMouseBackend == MouseInputBackend.UHID,
+                    ::recordBackendDiagnostic
+                )
             }.onSuccess {
                 uhidMouse = it
                 activeMouseBackend = MouseInputBackend.UHID
@@ -229,6 +235,14 @@ internal class RemoteDisplayStreamer(
                         synchronized(output) {
                             output.write("${InputServiceProtocol.PONG}\n".toByteArray(Charsets.US_ASCII))
                             output.flush()
+                        }
+                    } else if (line == "MOTION_FALLBACK") {
+                        inputClients.withActive(socket) {
+                            runCatching { uhidMouse?.close() }
+                                .onFailure { report("UHID fallback cleanup failed: ${it.message}") }
+                            uhidMouse = null
+                            activeMouseBackend = MouseInputBackend.MOTION
+                            report("Mouse input backend changed active=MOTION by user request.")
                         }
                     } else if (line.startsWith("F ")) {
                         val fields = line.split(' ')

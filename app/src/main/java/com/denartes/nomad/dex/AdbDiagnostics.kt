@@ -31,8 +31,9 @@ object AdbDiagnostics {
         return ArrayDeque<String>().also { history ->
             for (offset in 0 until count) {
                 preferences.getString("event_${(first + offset) % capacity}", null)?.let {
-                    history.addLast(it)
-                    totalChars += it.length
+                    val sanitized = redactDiagnosticTokens(it)
+                    history.addLast(sanitized)
+                    totalChars += sanitized.length
                 }
             }
             while (totalChars > MAX_CHARS) totalChars -= history.removeFirst().length
@@ -45,7 +46,7 @@ object AdbDiagnostics {
         val appContext = context.applicationContext
         val history = history(appContext)
         val timestamp = SimpleDateFormat("yyyy-MM-dd HH:mm:ss.SSS", Locale.US).format(Date())
-        val entry = "$timestamp ${message.take(MAX_EVENT_CHARS)}"
+        val entry = "$timestamp ${redactDiagnosticTokens(message).take(MAX_EVENT_CHARS)}"
         while (history.size >= MAX_EVENTS || totalChars + entry.length > MAX_CHARS) {
             totalChars -= history.removeFirst().length
         }

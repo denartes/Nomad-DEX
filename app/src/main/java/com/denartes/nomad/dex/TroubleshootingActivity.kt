@@ -181,6 +181,16 @@ class TroubleshootingActivity : Activity() {
         content.addView(TextView(this).apply {
             text = getString(R.string.experiment_uhid_mouse_warning)
         })
+        content.addView(CheckBox(this).apply {
+            text = getString(R.string.experiment_uhid_auto)
+            isChecked = pointerSettings.getBoolean(PointerSettings.EXPERIMENT_UHID_AUTO, false)
+            setOnCheckedChangeListener { _, checked ->
+                pointerSettings.edit().putBoolean(PointerSettings.EXPERIMENT_UHID_AUTO, checked).apply()
+            }
+        })
+        content.addView(TextView(this).apply {
+            text = getString(R.string.experiment_uhid_auto_warning)
+        })
         content.addView(TextView(this).apply {
             text = diagnostics
             textSize = 15f

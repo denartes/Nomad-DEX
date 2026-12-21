@@ -154,8 +154,13 @@ forwarding remains on the existing path. Relative movement follows Android's
 mouse pointer speed and acceleration settings, so use the native DeX cursor as
 the visual position for clicks. If creation, permissions, display association,
 or Android device recognition fails, the session records the reason and uses
-MotionEvent input instead. The custom cursor is hidden only when the active
-backend is UHID. This can be tested together with the separate
+MotionEvent input instead. An additional off-by-default **allow native UHID
+display routing** option skips the explicit display association; Samsung then
+chooses the pointer destination. Disconnect physical mice, test native DeX
+cursor movement and a harmless click, and select **Native cursor and click
+work** only after observing both. Until then the custom cursor remains visible
+and may not match the native cursor position; select **Use Motion fallback**
+if the test fails. This can be tested together with the separate
 non-focusable touch-layer experiment. Samsung Wireless DeX pointer-flow behavior
 may vary; scrcpy
 [issue #6451](https://github.com/Genymobile/scrcpy/issues/6451) reports pointer
@@ -164,10 +169,9 @@ later scrcpy change suspected but not confirmed as the cause. Test pointer-flow
 cautiously. Disable the UHID setting and restart the session to return to
 MotionEvent input.
 
-If UHID recognition fails, the shell records input-device inventories and
-best-effort kernel events and system input diagnostics before destroying the
-device. These diagnostics can contain device identifiers, application and
-window names, and system log entries; review and redact them before sharing.
+The shell records targeted input viewport and physical/virtual mouse information,
+including on recognition failure before destroying the device. These diagnostics
+can contain device identifiers; review them before sharing.
 Recognition and association-call success do not prove that the native cursor
 is visible or routed to the intended display.
 

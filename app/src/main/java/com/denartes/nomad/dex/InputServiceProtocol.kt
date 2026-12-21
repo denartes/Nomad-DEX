@@ -53,7 +53,8 @@ object InputServiceProtocol {
 
 enum class MouseInputBackend(val wireValue: String) {
     MOTION("MOTION"),
-    UHID("UHID");
+    UHID("UHID"),
+    UHID_AUTO("UHID_AUTO");
 
     companion object {
         fun fromWire(value: String?): MouseInputBackend =

@@ -25,6 +25,7 @@ import android.view.View
 import android.view.WindowManager
 import android.widget.Button
 import android.widget.FrameLayout
+import android.widget.LinearLayout
 import com.denartes.nomad.dex.InputServiceProtocol.PING
 import com.denartes.nomad.dex.InputServiceProtocol.PONG
 import java.io.DataInputStream
@@ -82,6 +83,8 @@ class ViewerActivity : Activity(), SurfaceHolder.Callback {
     private var physicalMouseConnected = false
     private val observedHardwareMice = mutableSetOf<Int>()
     private var confirmedMouseBackend: MouseInputBackend? = null
+    private var nativePointerVerified = false
+    private val uhidControls = mutableListOf<View>()
     private val inputDeviceListener = object : InputManager.InputDeviceListener {
         override fun onInputDeviceAdded(deviceId: Int) = updatePhysicalMousePresence("added:$deviceId")
         override fun onInputDeviceChanged(deviceId: Int) = updatePhysicalMousePresence("changed:$deviceId")
@@ -240,6 +243,11 @@ class ViewerActivity : Activity(), SurfaceHolder.Callback {
         root.addView(cursor, FrameLayout.LayoutParams(
             FrameLayout.LayoutParams.MATCH_PARENT,
             FrameLayout.LayoutParams.MATCH_PARENT
+        ))
+        root.addView(createUhidControls(), FrameLayout.LayoutParams(
+            FrameLayout.LayoutParams.WRAP_CONTENT,
+            FrameLayout.LayoutParams.WRAP_CONTENT,
+            Gravity.TOP or Gravity.START
         ))
         if (focusExperiment) {
             root.addView(Button(this).apply {
@@ -457,6 +465,11 @@ class ViewerActivity : Activity(), SurfaceHolder.Callback {
             addView(input, FrameLayout.LayoutParams(
                 FrameLayout.LayoutParams.MATCH_PARENT,
                 FrameLayout.LayoutParams.MATCH_PARENT
+            ))
+            addView(createUhidControls(), FrameLayout.LayoutParams(
+                FrameLayout.LayoutParams.WRAP_CONTENT,
+                FrameLayout.LayoutParams.WRAP_CONTENT,
+                Gravity.TOP or Gravity.START
             ))
             addView(Button(this@ViewerActivity).apply {
                 text = getString(R.string.exit_focus_experiment)
@@ -743,13 +756,44 @@ class ViewerActivity : Activity(), SurfaceHolder.Callback {
     }
 
     private fun setConfirmedMouseBackend(backend: MouseInputBackend?) {
+        if (backend != MouseInputBackend.UHID || confirmedMouseBackend != backend) {
+            nativePointerVerified = false
+        }
         confirmedMouseBackend = backend
+        uhidControls.forEach { it.visibility = if (backend == MouseInputBackend.UHID) View.VISIBLE else View.GONE }
         updateCustomCursorVisibility()
+    }
+
+    private fun createUhidControls(): View = LinearLayout(this).apply {
+        orientation = LinearLayout.HORIZONTAL
+        visibility = if (confirmedMouseBackend == MouseInputBackend.UHID) View.VISIBLE else View.GONE
+        addView(Button(this@ViewerActivity).apply {
+            text = getString(R.string.uhid_confirm)
+            isFocusable = false
+            setOnClickListener {
+                if (physicalMouseConnected) {
+                    android.widget.Toast.makeText(this@ViewerActivity, "Disconnect the physical mouse before confirming UHID.", android.widget.Toast.LENGTH_LONG).show()
+                } else if (confirmedMouseBackend == MouseInputBackend.UHID) {
+                    nativePointerVerified = true
+                    AdbDiagnostics.record(this@ViewerActivity, "UHID native DeX movement and click confirmed by user; not independently verified")
+                    updateCustomCursorVisibility()
+                }
+            }
+        })
+        addView(Button(this@ViewerActivity).apply {
+            text = getString(R.string.uhid_fallback)
+            isFocusable = false
+            setOnClickListener {
+                AdbDiagnostics.record(this@ViewerActivity, "UHID Motion fallback requested by user")
+                sendInput("MOTION_FALLBACK")
+            }
+        })
+        uhidControls.add(this)
     }
 
     private fun updateCustomCursorVisibility() {
         if (::cursor.isInitialized) {
-            cursor.setCustomCursorVisible(customCursorVisible(physicalMouseConnected, confirmedMouseBackend))
+            cursor.setCustomCursorVisible(customCursorVisible(physicalMouseConnected, confirmedMouseBackend, nativePointerVerified))
         }
     }
 

@@ -439,7 +439,11 @@ class MainActivity : Activity() {
         worker.execute {
             val mouseBackend = if (getSharedPreferences(PointerSettings.PREFERENCES, MODE_PRIVATE)
                     .getBoolean(PointerSettings.EXPERIMENT_UHID_MOUSE, false)
-            ) MouseInputBackend.UHID else MouseInputBackend.MOTION
+            ) {
+                if (getSharedPreferences(PointerSettings.PREFERENCES, MODE_PRIVATE)
+                        .getBoolean(PointerSettings.EXPERIMENT_UHID_AUTO, false)
+                ) MouseInputBackend.UHID_AUTO else MouseInputBackend.UHID
+            } else MouseInputBackend.MOTION
             val result = connection.startStream(mouseBackend)
             if (result.isFailure && !shuttingDown) {
                 val cleanup = connection.stopSession()

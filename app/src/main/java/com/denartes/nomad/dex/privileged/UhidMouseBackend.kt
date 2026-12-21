@@ -14,6 +14,7 @@ internal class UhidMouseBackend(
     private val displayUniqueId: String,
     private val width: Int,
     private val height: Int,
+    private val associateDisplay: Boolean,
     private val onDiagnostic: (String) -> Unit
 ) : AutoCloseable {
     val inputPort = "nomaddex:${android.os.Process.myPid()}:$displayId"
@@ -23,9 +24,10 @@ internal class UhidMouseBackend(
     private var lastX = width / 2
     private var lastY = height / 2
     private var closed = false
+    private var loggedMovement = false
 
     init {
-        require(Build.VERSION.SDK_INT >= 35) {
+        require(!associateDisplay || Build.VERSION.SDK_INT >= 35) {
             "UHID display association requires Android 15 or newer."
         }
         require(displayId > 0 && width > 0 && height > 0)
@@ -36,8 +38,13 @@ internal class UhidMouseBackend(
         try {
             existingDeviceIds = waitForPreviousDeviceRemoval()
             diagnostics.inventory("before-create", existingDeviceIds)
-            updateAssociation(add = true)
-            associationAdded = true
+            diagnostics.captureViewports(displayId, displayUniqueId)
+            if (associateDisplay) {
+                updateAssociation(add = true)
+                associationAdded = true
+            } else {
+                onDiagnostic("UHID routing=unassociated targetDisplay=$displayId targetUniqueId=$displayUniqueId; native pointer routing unverified")
+            }
             deviceFile = RandomAccessFile("/dev/uhid", "rw")
             val create = UhidMouseProtocol.create2(UhidMouseProtocol.DEVICE_NAME, inputPort, 0x4e44, 0x4445)
             onDiagnostic("UHID CREATE2 structure bytes=${create.size} byteOrder=${ByteOrder.nativeOrder()} descriptor=${UhidMouseProtocol.reportDescriptor.joinToString("") { "%02x".format(it.toInt() and 0xff) }}")
@@ -53,13 +60,14 @@ internal class UhidMouseBackend(
                     "sources=${device.sources} descriptor=${device.descriptor} " +
                     "enabled=${device.isEnabled} external=${device.isExternal} virtual=${device.isVirtual}"
             )
+            diagnostics.captureViewports(displayId, displayUniqueId)
             onDiagnostic(
-                "UHID mouse backend active display=$displayId displayUniqueId=$displayUniqueId inputPort=$inputPort"
+                "UHID mouse backend active display=$displayId displayUniqueId=$displayUniqueId inputPort=$inputPort routing=${if (associateDisplay) "associated" else "unassociated"}; pointer movement and clicks unverified"
             )
         } catch (failure: Throwable) {
             runCatching { deviceFile?.fd?.let(diagnostics::pollEvents) }
             diagnostics.inventory("before-destroy", existingDeviceIds)
-            if (deviceFile != null) diagnostics.captureSystemState()
+            if (deviceFile != null) diagnostics.captureViewports(displayId, displayUniqueId)
             closeResources()
             try {
                 Thread.sleep(300)
@@ -80,7 +88,13 @@ internal class UhidMouseBackend(
         require(x in 0 until width && y in 0 until height)
         val deltaX = x - lastX
         val deltaY = y - lastY
-        if (deltaX != 0 || deltaY != 0) sendMovement(deltaX, deltaY, wheel = 0)
+        if (deltaX != 0 || deltaY != 0) {
+            sendMovement(deltaX, deltaY, wheel = 0)
+            if (!loggedMovement) {
+                loggedMovement = true
+                onDiagnostic("UHID relative movement report written dx=$deltaX dy=$deltaY; pointer routing unverified")
+            }
+        }
         lastX = x
         lastY = y
     }
@@ -155,13 +169,7 @@ internal class UhidMouseBackend(
 
     private fun awaitAndroidRecognition(existingDeviceIds: Set<Int>, diagnostics: UhidDiagnostics): InputDevice {
         val deadline = SystemClock.uptimeMillis() + DEVICE_RECOGNITION_TIMEOUT_MS
-        var nextInventory = 0L
         do {
-            val now = SystemClock.uptimeMillis()
-            if (now >= nextInventory) {
-                diagnostics.inventory("await-recognition", existingDeviceIds)
-                nextInventory = now + 1000
-            }
             val device = InputDevice.getDeviceIds().asSequence()
                 .mapNotNull { InputDevice.getDevice(it) }
                 .firstOrNull {
