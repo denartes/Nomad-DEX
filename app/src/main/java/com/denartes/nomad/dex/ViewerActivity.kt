@@ -78,6 +78,7 @@ class ViewerActivity : Activity(), SurfaceHolder.Callback {
     private lateinit var inputManager: InputManager
     private var inputDeviceListenerRegistered = false
     private var physicalMouseConnected = false
+    private var uhidMouseBackendActive = false
     private val inputDeviceListener = object : InputManager.InputDeviceListener {
         override fun onInputDeviceAdded(deviceId: Int) = updatePhysicalMousePresence("added:$deviceId")
         override fun onInputDeviceChanged(deviceId: Int) = updatePhysicalMousePresence("changed:$deviceId")
@@ -99,6 +100,8 @@ class ViewerActivity : Activity(), SurfaceHolder.Callback {
             return
         }
         inputManager = getSystemService(InputManager::class.java)
+        uhidMouseBackendActive = intent.getStringExtra(MainActivity.EXTRA_MOUSE_INPUT_BACKEND) ==
+            MouseInputBackend.UHID.wireValue
         val pointerPreferences = getSharedPreferences(PointerSettings.PREFERENCES, MODE_PRIVATE)
         touchOnlyWindowExperiment = pointerPreferences.getBoolean(
             PointerSettings.EXPERIMENT_TOUCH_ONLY_WINDOW,
@@ -115,6 +118,7 @@ class ViewerActivity : Activity(), SurfaceHolder.Callback {
             this,
             "Viewer focus experiment=$focusExperiment touchOnlyWindowExperiment=$touchOnlyWindowExperiment " +
                 "compositionDiagnostics=$compositionDiagnosticsEnabled " +
+                "mouseBackend=${intent.getStringExtra(MainActivity.EXTRA_MOUSE_INPUT_BACKEND) ?: MouseInputBackend.MOTION.wireValue} " +
                 "viewerDisplay=${display?.displayId} dexDisplay=$displayId " +
                 "flags=${window.attributes.flags}"
         )
@@ -245,6 +249,7 @@ class ViewerActivity : Activity(), SurfaceHolder.Callback {
             ))
         }
         setContentView(root)
+        updatePhysicalMousePresence("viewer-created")
         if (touchOnlyWindowExperiment) {
             root.addOnAttachStateChangeListener(object : View.OnAttachStateChangeListener {
                 override fun onViewAttachedToWindow(view: View) {
@@ -376,6 +381,13 @@ class ViewerActivity : Activity(), SurfaceHolder.Callback {
                     } ?: error("Input service closed the connection.")
                     if (message == PONG) continue
                     AdbDiagnostics.record(applicationContext, message)
+                    if (message.contains("Mouse input backend requested=")) {
+                        uhidMouseBackendActive = message.contains("active=UHID")
+                        runOnUiThread(::updateCustomCursorVisibility)
+                    } else if (message.contains("Mouse input backend changed active=MOTION")) {
+                        uhidMouseBackendActive = false
+                        runOnUiThread(::updateCustomCursorVisibility)
+                    }
                     if (message.startsWith("INPUT: Input service stopped") ||
                         message.startsWith("INPUT: Input injector initialization failed")
                     ) error(message)
@@ -694,7 +706,7 @@ class ViewerActivity : Activity(), SurfaceHolder.Callback {
                     "devices=${mice.joinToString { "${it.id}(sources=${it.sources})" }}"
             )
         }
-        if (::cursor.isInitialized) cursor.setCustomCursorVisible(!physicalMouseConnected)
+        updateCustomCursorVisibility()
     }
 
     private fun notePhysicalMouseEvent(event: MotionEvent) {
@@ -706,7 +718,13 @@ class ViewerActivity : Activity(), SurfaceHolder.Callback {
                 "Physical mouse input observed device=${event.deviceId}; hiding custom cursor"
             )
         }
-        if (::cursor.isInitialized) cursor.setCustomCursorVisible(false)
+        updateCustomCursorVisibility()
+    }
+
+    private fun updateCustomCursorVisibility() {
+        if (::cursor.isInitialized) {
+            cursor.setCustomCursorVisible(!physicalMouseConnected && !uhidMouseBackendActive)
+        }
     }
 
     private fun dispatchPointerAction(action: PointerAction) {

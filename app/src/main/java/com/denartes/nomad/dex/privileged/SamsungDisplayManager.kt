@@ -29,6 +29,16 @@ internal class SamsungDisplayManager {
         }
     }
 
+    fun uniqueId(displayId: Int): String? {
+        val type = global.javaClass
+        val info = type.getMethod("getDisplayInfo", Int::class.javaPrimitiveType)
+            .invoke(global, displayId) ?: return null
+        return runCatching {
+            info.javaClass.getDeclaredField("uniqueId").apply { isAccessible = true }
+                .get(info) as? String
+        }.getOrNull()?.takeIf(String::isNotBlank)
+    }
+
     fun connectWirelessDex(callback: Any?) {
         val binder = Class.forName("android.os.ServiceManager")
             .getDeclaredMethod("getService", String::class.java)

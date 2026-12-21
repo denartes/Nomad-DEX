@@ -374,7 +374,10 @@ class MainActivity : Activity() {
         activeDisplayId = desktop.displayId
         transition(StartupEvent.STREAM_STARTED)
         worker.execute {
-            val result = connection.startStream()
+            val mouseBackend = if (getSharedPreferences(PointerSettings.PREFERENCES, MODE_PRIVATE)
+                    .getBoolean(PointerSettings.EXPERIMENT_UHID_MOUSE, false)
+            ) MouseInputBackend.UHID else MouseInputBackend.MOTION
+            val result = connection.startStream(mouseBackend)
             runOnUiThread {
                 result.onFailure {
                     fail("Desktop streaming failed: ${it.message}. Keep Wireless debugging enabled and retry.")
@@ -391,6 +394,7 @@ class MainActivity : Activity() {
                             .putExtra(EXTRA_STREAM_PORT, remote.port)
                             .putExtra(EXTRA_STREAM_TOKEN, remote.token)
                             .putExtra(EXTRA_STREAM_INPUT_PORT, remote.inputPort)
+                            .putExtra(EXTRA_MOUSE_INPUT_BACKEND, remote.mouseBackend.wireValue)
                     )
                 }
             }
@@ -673,6 +677,7 @@ class MainActivity : Activity() {
         const val EXTRA_STREAM_PORT = "com.denartes.nomad.dex.STREAM_PORT"
         const val EXTRA_STREAM_TOKEN = "com.denartes.nomad.dex.STREAM_TOKEN"
         const val EXTRA_STREAM_INPUT_PORT = "com.denartes.nomad.dex.STREAM_INPUT_PORT"
+        const val EXTRA_MOUSE_INPUT_BACKEND = "com.denartes.nomad.dex.MOUSE_INPUT_BACKEND"
         private const val LOCAL_NETWORK_PERMISSION = "android.permission.ACCESS_LOCAL_NETWORK"
         private const val LOCAL_NETWORK_REQUEST = 201
         private const val NOTIFICATION_REQUEST = 202

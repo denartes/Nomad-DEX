@@ -12,3 +12,14 @@ object InputServiceProtocol {
     fun isReady(response: String?, displayId: Int): Boolean =
         response == ready(displayId)
 }
+
+enum class MouseInputBackend(val wireValue: String) {
+    MOTION("MOTION"),
+    UHID("UHID");
+
+    companion object {
+        fun fromWire(value: String?): MouseInputBackend =
+            entries.firstOrNull { it.wireValue == value }
+                ?: error("Unsupported mouse input backend.")
+    }
+}

@@ -2,6 +2,7 @@ package com.denartes.nomad.dex.privileged
 
 import android.os.Build
 import com.denartes.nomad.dex.DisplayDiscovery
+import com.denartes.nomad.dex.MouseInputBackend
 import java.io.BufferedReader
 import java.io.PrintWriter
 import java.io.StringWriter
@@ -49,7 +50,9 @@ object ShellEntry {
                             service.stop()
                             "stopped"
                         }
-                        "STREAM" -> service.startStream()
+                        "STREAM" -> service.startStream(
+                            MouseInputBackend.fromWire(command.getOrNull(1) ?: MouseInputBackend.MOTION.wireValue)
+                        )
                         "LIST" -> service.list()
                         "CAPTURE" -> {
                             require(command.size == 4) { "Invalid display capture request." }
@@ -163,14 +166,25 @@ object ShellEntry {
         }
 
         @Synchronized
-        fun startStream(): String {
+        fun startStream(mouseBackend: MouseInputBackend): String {
             check(desktopDisplayId > 0) { "Start the DeX session before opening its viewer." }
             streamer?.stop()
             val display = displayManager.displays().singleOrNull { it.id == desktopDisplayId }
                 ?: error("The active DeX desktop display disappeared.")
-            val next = RemoteDisplayStreamer(displayManager, display.id, display.width, display.height)
+            val next = RemoteDisplayStreamer(
+                displayManager,
+                display.id,
+                display.width,
+                display.height,
+                mouseBackend
+            )
             streamer = next
-            return "${next.port}|${next.token}|${display.width}|${display.height}|${next.inputPort}"
+            val response = "${next.port}|${next.token}|${display.width}|${display.height}|${next.inputPort}"
+            return if (next.mouseBackendName == MouseInputBackend.MOTION.wireValue) {
+                response
+            } else {
+                "$response|${next.mouseBackendName}"
+            }
         }
 
         fun list(): String = displayManager.displays().joinToString(";") {

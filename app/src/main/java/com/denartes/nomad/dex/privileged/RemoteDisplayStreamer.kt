@@ -6,8 +6,10 @@ import android.media.MediaFormat
 import android.view.Surface
 import android.hardware.display.VirtualDisplay
 import com.denartes.nomad.dex.InputServiceProtocol
+import com.denartes.nomad.dex.MouseInputBackend
 import java.io.BufferedReader
 import java.io.DataOutputStream
+import java.io.IOException
 import java.io.InputStreamReader
 import java.net.InetAddress
 import java.net.ServerSocket
@@ -22,6 +24,8 @@ import java.util.concurrent.RejectedExecutionException
 import java.util.concurrent.ThreadPoolExecutor
 import java.util.concurrent.TimeUnit
 
+private const val MAX_STARTUP_BACKEND_DIAGNOSTICS = 64
+
 /**
  * Same-device fallback for the shell/app process boundary: the shell-owned mirrored display is
  * hardware encoded and sent over an authenticated loopback socket. The app decodes to its native
@@ -31,7 +35,8 @@ internal class RemoteDisplayStreamer(
     private val displayManager: SamsungDisplayManager,
     private val displayId: Int,
     private val width: Int,
-    private val height: Int
+    private val height: Int,
+    private val requestedMouseBackend: MouseInputBackend = MouseInputBackend.MOTION
 ) {
     val server = ServerSocket(0, 1, InetAddress.getByName("127.0.0.1"))
     private val controlServer = ServerSocket(0, 1, InetAddress.getByName("127.0.0.1"))
@@ -40,6 +45,10 @@ internal class RemoteDisplayStreamer(
     val inputPort: Int get() = controlServer.localPort
     private val stopped = AtomicBoolean(false)
     private val inputClients = InputClientRegistry()
+    private val backendDiagnostics = mutableListOf<String>()
+    @Volatile private var backendStartupComplete = false
+    @Volatile private var uhidMouse: UhidMouseBackend? = null
+    @Volatile private var activeMouseBackend = MouseInputBackend.MOTION
     private var previousSurfaceLayers: Set<String>? = null
     private var previousCompositionDetails: Set<String>? = null
     private val codec: MediaCodec
@@ -68,6 +77,22 @@ internal class RemoteDisplayStreamer(
             controlServer.close()
             throw failure
         }
+        if (requestedMouseBackend == MouseInputBackend.UHID) {
+            runCatching {
+                val uniqueId = displayManager.uniqueId(displayId)
+                    ?: error("The active DeX display unique ID is unavailable.")
+                UhidMouseBackend(displayId, uniqueId, width, height, ::recordBackendDiagnostic)
+            }.onSuccess {
+                uhidMouse = it
+                activeMouseBackend = MouseInputBackend.UHID
+            }.onFailure {
+                recordBackendDiagnostic(
+                    "UHID initialization failed; falling back to MotionEvent mouse input: " +
+                        "${it.javaClass.simpleName}: ${it.message}"
+                )
+            }
+        }
+        backendStartupComplete = true
         Thread(::stream, "NomadDEX-display-stream").apply {
             isDaemon = true
             start()
@@ -82,7 +107,11 @@ internal class RemoteDisplayStreamer(
         if (!stopped.compareAndSet(false, true)) return
         runCatching { server.close() }
         runCatching { controlServer.close() }
-        inputClients.close()
+        runCatching { inputClients.close() }
+            .onFailure { recordBackendDiagnostic("Mouse button release during stream shutdown failed: ${it.message}") }
+        runCatching { uhidMouse?.close() }
+            .onFailure { recordBackendDiagnostic("UHID cleanup during stream shutdown failed: ${it.message}") }
+        uhidMouse = null
         runCatching { mirror?.release() }
         mirror = null
         runCatching { inputSurface?.release() }
@@ -156,7 +185,15 @@ internal class RemoteDisplayStreamer(
                     report("Input injector initialization failed: ${failure.stackTraceString()}")
                     return
                 }
-                if (!inputClients.replace(socket, injector::releaseButtons)) return
+                if (!inputClients.replace(socket) { releaseMouseButtons(injector, ::report) }) return
+                report(
+                    "Mouse input backend requested=${requestedMouseBackend.wireValue} " +
+                        "active=${activeMouseBackend.wireValue}; keyboard forwarding uses MotionEvent input."
+                )
+                val startupDiagnostics = synchronized(backendDiagnostics) {
+                    backendDiagnostics.toList().also { backendDiagnostics.clear() }
+                }
+                startupDiagnostics.forEach(::report)
                 synchronized(output) {
                     output.write("${InputServiceProtocol.ready(displayId)}\n".toByteArray(Charsets.US_ASCII))
                     output.flush()
@@ -252,7 +289,7 @@ internal class RemoteDisplayStreamer(
                         }
                     } else {
                         try {
-                            inputClients.withActive(socket) { dispatchInput(injector, line) }
+                            inputClients.withActive(socket) { dispatchInput(injector, line, ::report) }
                         } catch (failure: Throwable) {
                             report("Input command '$line' failed: ${failure.stackTraceString()}")
                             throw failure
@@ -286,7 +323,121 @@ internal class RemoteDisplayStreamer(
         }
     }
 
-    private fun dispatchInput(injector: PrivilegedInputInjector, line: String) {
+    val mouseBackendName: String
+        get() = activeMouseBackend.wireValue
+
+    private fun recordBackendDiagnostic(message: String) {
+        if (!backendStartupComplete) {
+            synchronized(backendDiagnostics) {
+                if (backendDiagnostics.size < MAX_STARTUP_BACKEND_DIAGNOSTICS) {
+                    backendDiagnostics += message
+                }
+            }
+        }
+        System.err.println("Nomad DEX $message.")
+    }
+
+    private fun releaseMouseButtons(injector: PrivilegedInputInjector, report: (String) -> Unit) {
+        val backend = uhidMouse
+        if (backend == null) {
+            injector.releaseButtons()
+            return
+        }
+        try {
+            backend.releaseButtons()
+        } catch (failure: Throwable) {
+            report("UHID button release failed; disabling UHID backend: ${failure.message}")
+            runCatching { backend.close() }
+            uhidMouse = null
+            activeMouseBackend = MouseInputBackend.MOTION
+            report("Mouse input backend changed active=MOTION after UHID button-release failure.")
+            injector.releaseButtons()
+        }
+    }
+
+    private fun dispatchInput(
+        injector: PrivilegedInputInjector,
+        line: String,
+        report: (String) -> Unit
+    ) {
+        if (line.startsWith("K ")) {
+            dispatchMotionInput(injector, line)
+            return
+        }
+        val backend = uhidMouse
+        if (backend != null) {
+            try {
+                dispatchUhidInput(backend, line)
+                return
+            } catch (failure: Throwable) {
+                if (failure !is IOException && failure !is IllegalStateException &&
+                    failure !is SecurityException
+                ) throw failure
+                report(
+                    "UHID mouse input failed; switching future events to MotionEvent fallback " +
+                        "(current event not replayed to avoid duplicates): " +
+                        "${failure.javaClass.simpleName}: ${failure.message}"
+                )
+                if (uhidMouse === backend) {
+                    runCatching { backend.close() }
+                    uhidMouse = null
+                    activeMouseBackend = MouseInputBackend.MOTION
+                    report("Mouse input backend changed active=MOTION after UHID runtime failure.")
+                }
+                return
+            }
+        }
+        dispatchMotionInput(injector, line)
+    }
+
+    private fun dispatchUhidInput(backend: UhidMouseBackend, line: String) {
+        val fields = line.split(' ')
+        when (fields.firstOrNull()) {
+            "D", "M", "U", "C", "R", "H" -> {
+                require(fields.size == 3)
+                val x = fields[1].toInt()
+                val y = fields[2].toInt()
+                require(x in 0 until width && y in 0 until height)
+                if (fields[0] == "C") {
+                    backend.releaseButtons()
+                    return
+                }
+                backend.moveTo(x, y)
+                when (fields[0]) {
+                    "D" -> backend.button(true, 1)
+                    "U" -> backend.button(false, 1)
+                    "R" -> {
+                        backend.button(true, 2)
+                        backend.button(false, 2)
+                    }
+                }
+            }
+            "B" -> {
+                require(fields.size == 5)
+                val x = fields[1].toInt()
+                val y = fields[2].toInt()
+                val button = fields[3].toInt()
+                val pressed = fields[4].toInt()
+                require(x in 0 until width && y in 0 until height)
+                require(button == 1 || button == 2)
+                require(pressed == 0 || pressed == 1)
+                backend.moveTo(x, y)
+                backend.button(pressed == 1, button)
+            }
+            "S" -> {
+                require(fields.size == 4)
+                val x = fields[1].toInt()
+                val y = fields[2].toInt()
+                val amount = fields[3].toInt()
+                require(x in 0 until width && y in 0 until height && amount in -30..30 && amount != 0)
+                backend.moveTo(x, y)
+                backend.scroll(amount)
+            }
+            else -> throw IllegalArgumentException("Unsupported input event.")
+        }
+    }
+
+    private fun dispatchMotionInput(injector: PrivilegedInputInjector, line: String) {
         val fields = line.split(' ')
         when (fields.firstOrNull()) {
             "D", "M", "U", "C", "R", "H" -> {

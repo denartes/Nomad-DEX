@@ -141,6 +141,27 @@ composition diagnostics when the comparison is complete. Review diagnostics
 before sharing them: focus and layer snapshots may include window and
 application names.
 
+Troubleshooting also has an off-by-default **Experimental: virtual UHID mouse
+input** setting. When enabled for a new session, the privileged shell service
+tries to create a `/dev/uhid` mouse and associate it with the active DeX display
+using Android 15's display-association API. Its UHID event format follows the
+Linux UHID interface and scrcpy's Android 15 approach in
+[PR #6009](https://github.com/Genymobile/scrcpy/pull/6009). Trackpad movement,
+clicks, dragging and scrolling are sent through that device; keyboard
+forwarding remains on the existing path. Relative movement follows Android's
+mouse pointer speed and acceleration settings, so use the native DeX cursor as
+the visual position for clicks. If creation, permissions, display association,
+or Android device recognition fails, the session records the reason and uses
+MotionEvent input instead. The custom cursor is hidden only when the active
+backend is UHID. This can be tested together with the separate
+non-focusable touch-layer experiment. Samsung Wireless DeX pointer-flow behavior
+may vary; scrcpy
+[issue #6451](https://github.com/Genymobile/scrcpy/issues/6451) reports pointer
+recentering and a freeze/reboot when Flow pointer is used on Android 16, with a
+later scrcpy change suspected but not confirmed as the cause. Test pointer-flow
+cautiously. Disable the UHID setting and restart the session to return to
+MotionEvent input.
+
 While a DeX session is running, Troubleshooting can capture a PNG screenshot
 directly from the active DeX display through the privileged shell service.
 Review the image preview, then save it with **Save source display PNG**. Compare

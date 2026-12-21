@@ -265,10 +265,17 @@ class AdbPrivilegedConnection(
 
     fun listDisplays(): Result<String> = runCatching { request("LIST", 15) }
 
-    fun startStream(): Result<StreamInfo> = runCatching {
-        val values = request("STREAM", 15).split('|')
-        check(values.size == 5) { "Invalid display stream response." }
-        StreamInfo(values[0].toInt(), values[1], values[2].toInt(), values[3].toInt(), values[4].toInt())
+    fun startStream(mouseBackend: MouseInputBackend = MouseInputBackend.MOTION): Result<StreamInfo> = runCatching {
+        val values = request("STREAM:${mouseBackend.wireValue}", 30).split('|')
+        check(values.size in 5..6) { "Invalid display stream response." }
+        StreamInfo(
+            values[0].toInt(),
+            values[1],
+            values[2].toInt(),
+            values[3].toInt(),
+            values[4].toInt(),
+            MouseInputBackend.fromWire(values.getOrNull(5) ?: MouseInputBackend.MOTION.wireValue)
+        )
     }
 
     fun captureDesktopScreenshot(displayId: Int): Result<CapturedDesktopScreenshot> = runCatching {
@@ -522,7 +529,14 @@ class AdbPrivilegedConnection(
     }
 
     data class DesktopSession(val displayId: Int, val width: Int, val height: Int)
-    data class StreamInfo(val port: Int, val token: String, val width: Int, val height: Int, val inputPort: Int)
+    data class StreamInfo(
+        val port: Int,
+        val token: String,
+        val width: Int,
+        val height: Int,
+        val inputPort: Int,
+        val mouseBackend: MouseInputBackend
+    )
     data class CapturedDesktopScreenshot(val file: File, val width: Int, val height: Int, val bytes: Long)
 
     companion object {
