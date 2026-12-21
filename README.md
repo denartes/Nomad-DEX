@@ -269,7 +269,7 @@ apksigner verify --verbose --print-certs \
 
 ## Contributing
 
-Nomad DEX is a personal project shared with the Samsung DeX community.
+Nomad DEX is developed primarily for my own use. Issues and pull requests are welcome, but there is no commitment to investigate bugs, implement feature requests, extend device compatibility or provide ongoing support. Contributions may be reviewed and merged at my discretion and as time permits.
 
 Contributions, improvements and forks are welcome, particularly those extending compatibility to additional devices and firmware versions.
 
