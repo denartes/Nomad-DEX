@@ -36,6 +36,9 @@ class MainActivity : Activity() {
     private var sessionId = "none"
     private var settingsOpenedForCurrentWait = false
     @Volatile private var activeDisplayId = -1
+    @Volatile private var activeDisplayWidth = 0
+    @Volatile private var activeDisplayHeight = 0
+    @Volatile private var activeMouseBackend = MouseInputBackend.MOTION.wireValue
     @Volatile private var shuttingDown = false
     private var progressAnimator: ObjectAnimator? = null
     @Volatile private var diagnosticStatus = "Wireless debugging has not connected yet."
@@ -55,6 +58,13 @@ class MainActivity : Activity() {
 
     override fun onCreate(savedInstanceState: Bundle?) {
         super.onCreate(savedInstanceState)
+        getSharedPreferences(PointerSettings.PREFERENCES, MODE_PRIVATE).edit()
+            .remove("experiment_non_focusable")
+            .remove("experiment_touch_only_window")
+            .remove("experiment_composition_diagnostics")
+            .remove("experiment_uhid_mouse")
+            .remove("experiment_uhid_auto")
+            .apply()
         restoreState(savedInstanceState)
         connection = AdbPrivilegedConnection(this) { message ->
             diagnosticStatus = message
@@ -111,7 +121,7 @@ class MainActivity : Activity() {
                     val cleanup = connection.stopSession()
                     runOnUiThread {
                         if (shuttingDown || isFinishing || isDestroyed) return@runOnUiThread
-                        activeDisplayId = -1
+                        if (cleanup.isSuccess) clearActiveDisplay()
                         sessionDiagnostic("viewer failure cleanup success=${cleanup.isSuccess}")
                         fail("$lastFailure Press Start DeX to retry.")
                     }
@@ -435,19 +445,19 @@ class MainActivity : Activity() {
 
     private fun startDesktopStream(desktop: AdbPrivilegedConnection.DesktopSession) {
         activeDisplayId = desktop.displayId
+        activeDisplayWidth = desktop.width
+        activeDisplayHeight = desktop.height
         transition(StartupEvent.STREAM_STARTED)
         worker.execute {
-            val mouseBackend = if (getSharedPreferences(PointerSettings.PREFERENCES, MODE_PRIVATE)
-                    .getBoolean(PointerSettings.EXPERIMENT_UHID_MOUSE, false)
-            ) {
-                if (getSharedPreferences(PointerSettings.PREFERENCES, MODE_PRIVATE)
-                        .getBoolean(PointerSettings.EXPERIMENT_UHID_AUTO, false)
-                ) MouseInputBackend.UHID_AUTO else MouseInputBackend.UHID
-            } else MouseInputBackend.MOTION
+            val mouseBackend = MouseInputBackend.sessionDefault(
+                getSharedPreferences(PointerSettings.PREFERENCES, MODE_PRIVATE)
+                    .getBoolean(PointerSettings.FORCE_MOTION_FALLBACK, false)
+            )
             val result = connection.startStream(mouseBackend)
             if (result.isFailure && !shuttingDown) {
                 val cleanup = connection.stopSession()
                 sessionDiagnostic("failed STREAM cleanup success=${cleanup.isSuccess}")
+                if (cleanup.isSuccess) clearActiveDisplay()
             }
             runOnUiThread {
                 if (shuttingDown || isFinishing || isDestroyed) return@runOnUiThread
@@ -456,6 +466,12 @@ class MainActivity : Activity() {
                     fail("Desktop streaming failed: ${it.message}. Keep Wireless debugging enabled and retry.")
                 }.onSuccess { remote ->
                     startupOperationRunning = false
+                    activeDisplayWidth = remote.width
+                    activeDisplayHeight = remote.height
+                    activeMouseBackend = remote.mouseBackend.wireValue
+                    getSharedPreferences(PointerSettings.PREFERENCES, MODE_PRIVATE).edit()
+                        .putString(PointerSettings.ACTIVE_MOUSE_BACKEND, activeMouseBackend)
+                        .apply()
                     transition(StartupEvent.SESSION_STARTED)
                     PairingNotification.cancel(this)
                     start.text = getString(R.string.stop_dex)
@@ -549,7 +565,7 @@ class MainActivity : Activity() {
             val result = connection.stopSession()
             runOnUiThread {
                 result.onSuccess {
-                    activeDisplayId = -1
+                    clearActiveDisplay()
                     PairingNotification.cancel(this)
                     transition(StartupEvent.STOP_SUCCEEDED)
                 }.onFailure {
@@ -695,6 +711,11 @@ class MainActivity : Activity() {
             Intent(this, TroubleshootingActivity::class.java)
                 .putExtra(TroubleshootingActivity.EXTRA_STATUS, diagnosticStatus)
                 .putExtra(TroubleshootingActivity.EXTRA_LAST_FAILURE, lastFailure)
+                .putExtra(TroubleshootingActivity.EXTRA_SESSION_STATUS, state.stage.name)
+                .putExtra(TroubleshootingActivity.EXTRA_DISPLAY_ID, activeDisplayId)
+                .putExtra(TroubleshootingActivity.EXTRA_DISPLAY_WIDTH, activeDisplayWidth)
+                .putExtra(TroubleshootingActivity.EXTRA_DISPLAY_HEIGHT, activeDisplayHeight)
+                .putExtra(TroubleshootingActivity.EXTRA_MOUSE_BACKEND, activeMouseBackend)
                 .putExtra(TroubleshootingActivity.EXTRA_IDENTITY_PRESENT, connection.hasIdentity)
                 .putExtra(TroubleshootingActivity.EXTRA_PAIRING_EVIDENCE, connection.pairingEvidence.name)
                 .putExtra(TroubleshootingActivity.EXTRA_PAIRING_PORT, connection.pairingPort ?: -1)
@@ -710,6 +731,16 @@ class MainActivity : Activity() {
                 ),
             TROUBLESHOOTING_REQUEST
         )
+    }
+
+    private fun clearActiveDisplay() {
+        activeDisplayId = -1
+        activeDisplayWidth = 0
+        activeDisplayHeight = 0
+        activeMouseBackend = MouseInputBackend.MOTION.wireValue
+        getSharedPreferences(PointerSettings.PREFERENCES, MODE_PRIVATE).edit()
+            .putString(PointerSettings.ACTIVE_MOUSE_BACKEND, activeMouseBackend)
+            .apply()
     }
 
     private fun captureDesktopScreenshot() {

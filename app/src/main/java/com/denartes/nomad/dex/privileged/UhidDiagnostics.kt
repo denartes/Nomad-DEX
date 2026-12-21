@@ -61,12 +61,9 @@ internal class UhidDiagnostics(private val report: (String) -> Unit) : AutoClose
 
     private fun describe(device: InputDevice?): String {
         if (device == null) return "device=unavailable"
-        val associatedDisplay = runCatching {
-            InputDevice::class.java.getMethod("getAssociatedDisplayId").invoke(device)
-        }.getOrElse { "unavailable:${it.javaClass.simpleName}" }
         return "name=${device.name} descriptor=${device.descriptor} vendor=${device.vendorId} " +
             "product=${device.productId} sources=0x${device.sources.toString(16)} enabled=${device.isEnabled} " +
-            "external=${device.isExternal} virtual=${device.isVirtual} associatedDisplay=$associatedDisplay"
+            "external=${device.isExternal} virtual=${device.isVirtual}"
     }
 
     fun pollEvents(fd: FileDescriptor) {
@@ -83,8 +80,7 @@ internal class UhidDiagnostics(private val report: (String) -> Unit) : AutoClose
         }.onFailure { report("UHID lifecycle event read unavailable: $it") }
     }
 
-    fun captureViewports(displayId: Int, uniqueId: String) {
-        report("UHID target display id=$displayId uniqueId=$uniqueId")
+    fun captureViewports() {
         runCatching {
             val relevantIds = InputDevice.getDeviceIds().filter {
                 InputDevice.getDevice(it)?.let(::isRelevant) == true
@@ -105,8 +101,7 @@ internal class UhidDiagnostics(private val report: (String) -> Unit) : AutoClose
                                 relevantDevice = deviceId in relevantIds
                                 if (relevantDevice && deviceLines++ < 60) report("UHID routing $trimmed")
                             } else if (relevantDevice && deviceLines < 60 && listOf(
-                                    "DisplayId:", "Enabled:", "Mode:", "HasAssociatedDisplay:",
-                                    "AssociatedDisplay", "Sources:", "IsExternal:"
+                                    "DisplayId:", "Enabled:", "Mode:", "Sources:", "IsExternal:"
                                 ).any { trimmed.startsWith(it, ignoreCase = true) }
                             ) {
                                 report("UHID routing $trimmed")
@@ -118,10 +113,7 @@ internal class UhidDiagnostics(private val report: (String) -> Unit) : AutoClose
                                 report("UHID input viewport section $trimmed")
                                 if (trimmed.contains("displayId", ignoreCase = true) ||
                                     trimmed.contains("uniqueId", ignoreCase = true)
-                                ) {
-                                    report("UHID viewport targetUniqueIdMatch=${trimmed.contains(uniqueId)}")
-                                    count++
-                                }
+                                ) count++
                             } else if (inViewports && trimmed.isEmpty()) {
                                 inViewports = false
                             } else if (inViewports && count < 30) {
@@ -131,7 +123,7 @@ internal class UhidDiagnostics(private val report: (String) -> Unit) : AutoClose
                                     trimmed.contains("type", ignoreCase = true) ||
                                     trimmed.contains("active", ignoreCase = true)
                                 ) {
-                                    report("UHID input viewport targetUniqueIdMatch=${trimmed.contains(uniqueId)} ${trimmed.take(1200)}")
+                                    report("UHID input viewport ${trimmed.take(1200)}")
                                     count++
                                 }
                             }

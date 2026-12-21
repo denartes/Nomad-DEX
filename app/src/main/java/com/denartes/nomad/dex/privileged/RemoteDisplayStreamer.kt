@@ -19,10 +19,6 @@ import java.net.SocketTimeoutException
 import java.security.MessageDigest
 import java.security.SecureRandom
 import java.util.concurrent.atomic.AtomicBoolean
-import java.util.concurrent.ArrayBlockingQueue
-import java.util.concurrent.RejectedExecutionException
-import java.util.concurrent.ThreadPoolExecutor
-import java.util.concurrent.TimeUnit
 
 private const val MAX_STARTUP_BACKEND_DIAGNOSTICS = 64
 
@@ -49,8 +45,6 @@ internal class RemoteDisplayStreamer(
     @Volatile private var backendStartupComplete = false
     @Volatile private var uhidMouse: UhidMouseBackend? = null
     @Volatile private var activeMouseBackend = MouseInputBackend.MOTION
-    private var previousSurfaceLayers: Set<String>? = null
-    private var previousCompositionDetails: Set<String>? = null
     private val codec: MediaCodec
     private var inputSurface: Surface? = null
     private var mirror: VirtualDisplay? = null
@@ -87,18 +81,10 @@ internal class RemoteDisplayStreamer(
         }
         if (requestedMouseBackend != MouseInputBackend.MOTION) {
             runCatching {
-                val uniqueId = displayManager.uniqueId(displayId)
-                    ?: if (requestedMouseBackend == MouseInputBackend.UHID) {
-                        error("The active DeX display unique ID is unavailable.")
-                    } else "unavailable"
-                UhidMouseBackend(
-                    displayId, uniqueId, width, height,
-                    requestedMouseBackend == MouseInputBackend.UHID,
-                    ::recordBackendDiagnostic
-                )
+                UhidMouseBackend(displayId, width, height, ::recordBackendDiagnostic)
             }.onSuccess {
                 uhidMouse = it
-                activeMouseBackend = MouseInputBackend.UHID
+                activeMouseBackend = MouseInputBackend.UHID_AUTO
             }.onFailure {
                 recordBackendDiagnostic(
                     "UHID initialization failed; falling back to MotionEvent mouse input: " +
@@ -164,10 +150,6 @@ internal class RemoteDisplayStreamer(
 
     private fun handleInputClient(socket: Socket) {
         val clientId = "${socket.inetAddress.hostAddress}:${socket.port}"
-        val focusWorker = ThreadPoolExecutor(
-            1, 1, 0, TimeUnit.MILLISECONDS, ArrayBlockingQueue(8),
-            { task -> Thread(task, "NomadDEX-focus-diagnostics").apply { isDaemon = true } }
-        )
         try {
             socket.use {
                 socket.tcpNoDelay = true
@@ -236,85 +218,6 @@ internal class RemoteDisplayStreamer(
                             output.write("${InputServiceProtocol.PONG}\n".toByteArray(Charsets.US_ASCII))
                             output.flush()
                         }
-                    } else if (line == "MOTION_FALLBACK") {
-                        inputClients.withActive(socket) {
-                            runCatching { uhidMouse?.close() }
-                                .onFailure { report("UHID fallback cleanup failed: ${it.message}") }
-                            uhidMouse = null
-                            activeMouseBackend = MouseInputBackend.MOTION
-                            report("Mouse input backend changed active=MOTION by user request.")
-                        }
-                    } else if (line.startsWith("F ")) {
-                        val fields = line.split(' ')
-                        if (fields.size != 3 || fields[1] !in listOf("TOUCH", "SECONDARY", "HOVER") ||
-                            fields[2].toLongOrNull() == null
-                        ) {
-                            report("Window focus request rejected")
-                            continue
-                        }
-                        try {
-                            focusWorker.execute {
-                                val started = android.os.SystemClock.uptimeMillis()
-                                val snapshot = runCatching { WindowFocusDiagnostics.compositionSnapshot() }
-                                    .getOrElse {
-                                        WindowFocusDiagnostics.CompositionSnapshot(
-                                            listOf("Window focus unavailable: ${it.javaClass.simpleName}"),
-                                            emptyList(),
-                                            emptyList()
-                                        )
-                                    }
-                                report("Window focus snapshot reason=${fields[1]} requested=${fields[2]} " +
-                                    "started=$started completed=${android.os.SystemClock.uptimeMillis()} " +
-                                    "dexDisplay=$displayId")
-                                snapshot.windowDetails.forEach { report("Window focus $it") }
-                                val currentLayers = snapshot.layers.filterNot {
-                                    it.startsWith("SurfaceFlinger unavailable:") || it == "SurfaceFlinger: no matching data"
-                                }.toSet()
-                                if (currentLayers.isEmpty()) {
-                                    snapshot.layers.forEach { report(it) }
-                                } else {
-                                    val previous = previousSurfaceLayers
-                                    previousSurfaceLayers = currentLayers
-                                    report("SurfaceFlinger layer snapshot reason=${fields[1]} count=${currentLayers.size} " +
-                                        "baseline=${previous == null}")
-                                    if (previous == null) {
-                                        currentLayers.take(40).forEach { report("SurfaceFlinger layer $it") }
-                                    } else {
-                                        (currentLayers - previous).take(100)
-                                            .forEach { report("SurfaceFlinger layer added $it") }
-                                        (previous - currentLayers).take(100)
-                                            .forEach { report("SurfaceFlinger layer removed $it") }
-                                        if (currentLayers == previous) report("SurfaceFlinger layer names unchanged")
-                                    }
-                                }
-                                val compositionDetails = snapshot.compositionDetails.filterNot {
-                                    it.startsWith("SurfaceFlinger composition unavailable:") ||
-                                        it == "SurfaceFlinger composition: no matching data"
-                                }.toSet()
-                                if (compositionDetails.isEmpty()) {
-                                    snapshot.compositionDetails.forEach { report(it) }
-                                } else {
-                                    val previousDetails = previousCompositionDetails
-                                    previousCompositionDetails = compositionDetails
-                                    report("SurfaceFlinger composition snapshot reason=${fields[1]} " +
-                                        "details=${compositionDetails.size} baseline=${previousDetails == null}")
-                                    if (previousDetails == null) {
-                                        compositionDetails.take(40)
-                                            .forEach { report("SurfaceFlinger composition $it") }
-                                    } else {
-                                        (compositionDetails - previousDetails).take(100)
-                                            .forEach { report("SurfaceFlinger composition changed+ $it") }
-                                        (previousDetails - compositionDetails).take(100)
-                                            .forEach { report("SurfaceFlinger composition changed- $it") }
-                                        if (compositionDetails == previousDetails) {
-                                            report("SurfaceFlinger composition details unchanged")
-                                        }
-                                    }
-                                }
-                            }
-                        } catch (_: RejectedExecutionException) {
-                            report("Window focus snapshot skipped: diagnostic queue full")
-                        }
                     } else {
                         try {
                             inputClients.withActive(socket) { dispatchInput(injector, line, ::report) }
@@ -328,7 +231,6 @@ internal class RemoteDisplayStreamer(
         } catch (failure: Throwable) {
             if (!stopped.get()) System.err.println("Nomad DEX input client $clientId failed:\n${failure.stackTraceString()}")
         } finally {
-            focusWorker.shutdownNow()
             inputClients.release(socket)
         }
     }
