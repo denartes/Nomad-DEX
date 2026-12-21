@@ -292,6 +292,12 @@ class TroubleshootingActivity : Activity() {
             }
         })
         content.addView(Button(this).apply {
+            text = getString(R.string.open_source_licenses)
+            setOnClickListener {
+                startActivity(Intent(this@TroubleshootingActivity, OpenSourceLicensesActivity::class.java))
+            }
+        })
+        content.addView(Button(this).apply {
             text = getString(R.string.close)
             setOnClickListener { finish() }
         })

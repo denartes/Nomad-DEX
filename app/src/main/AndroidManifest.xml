@@ -21,6 +21,9 @@
         <activity
             android:name=".TroubleshootingActivity"
             android:exported="false" />
+        <activity
+            android:name=".OpenSourceLicensesActivity"
+            android:exported="false" />
         <service
             android:name=".PairingReplyService"
             android:exported="false"

@@ -4,6 +4,10 @@
     <string name="stop_dex">Stop DeX</string>
     <string name="ready_to_start">Ready when you are.</string>
     <string name="troubleshooting">Troubleshooting</string>
+    <string name="open_source_licenses">Open-source licences</string>
+    <string name="project_license">Project licence</string>
+    <string name="third_party_licenses">Third-party licences</string>
+    <string name="attribution_notice">Attribution notice</string>
     <string name="diagnostics_privacy_warning">Diagnostics may contain device, network, application, and window names. Review them before sharing; remove any pairing codes or credentials.</string>
     <string name="copy_diagnostics">Copy diagnostics</string>
     <string name="diagnostics_copied">Diagnostics copied to clipboard.</string>

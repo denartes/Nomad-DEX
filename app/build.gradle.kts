@@ -15,10 +15,19 @@ val releaseSigningConfigured = listOf(
 ).all { !it.isNullOrBlank() }
 val buildVersionCode = providers.environmentVariable("VERSION_CODE").orNull?.toIntOrNull() ?: 1
 val buildVersionName = providers.environmentVariable("VERSION_NAME").orNull ?: "0.1.0"
+val generatedLicenseAssets = layout.buildDirectory.dir("generated/licenseAssets")
+val copyLicenseAssets = tasks.register<Copy>("copyLicenseAssets") {
+    from(rootProject.file("LICENSE"))
+    from(rootProject.file("LICENSE-THIRD-PARTY"))
+    from(rootProject.file("NOTICE"))
+    into(generatedLicenseAssets)
+}
 
 android {
     namespace = "com.denartes.nomad.dex"
     compileSdk = 37
+
+    sourceSets.getByName("main").assets.srcDir(generatedLicenseAssets)
 
     signingConfigs {
         create("release") {
@@ -68,6 +77,10 @@ android {
             signingConfig = signingConfigs.getByName("release")
         }
     }
+}
+
+tasks.named("preBuild").configure {
+    dependsOn(copyLicenseAssets)
 }
 
 dependencies {
