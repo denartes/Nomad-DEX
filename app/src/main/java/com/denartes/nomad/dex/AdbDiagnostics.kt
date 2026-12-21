@@ -10,10 +10,13 @@ import java.util.concurrent.TimeUnit
 
 object AdbDiagnostics {
     private const val PREFERENCES = "adb_diagnostics"
-    private const val MAX_EVENTS = 5000
-    private const val MAX_CHARS = 350_000
+    private const val SETTINGS = "diagnostic_settings"
+    private const val VERBOSE = "verbose"
+    private const val MAX_EVENTS = 500
+    private const val MAX_CHARS = 60_000
     private const val MAX_EVENT_CHARS = 8_000
     private const val OLD_MAX_EVENTS = 200
+    private const val MAX_STORED_EVENTS = 5_000
     private val writer = Executors.newSingleThreadScheduledExecutor { task ->
         Thread(task, "NomadDEX-diagnostics").apply { isDaemon = true }
     }
@@ -24,7 +27,7 @@ object AdbDiagnostics {
     private fun history(context: Context): ArrayDeque<String> {
         events?.let { return it }
         val preferences = context.applicationContext.getSharedPreferences(PREFERENCES, Context.MODE_PRIVATE)
-        val capacity = if (preferences.getInt("capacity", OLD_MAX_EVENTS) == MAX_EVENTS) MAX_EVENTS else OLD_MAX_EVENTS
+        val capacity = preferences.getInt("capacity", OLD_MAX_EVENTS).coerceIn(1, MAX_STORED_EVENTS)
         val count = preferences.getInt("count", 0).coerceIn(0, capacity)
         val next = preferences.getInt("next", 0).coerceIn(0, capacity - 1)
         val first = if (count == capacity) next else 0
@@ -36,7 +39,9 @@ object AdbDiagnostics {
                     totalChars += sanitized.length
                 }
             }
-            while (totalChars > MAX_CHARS) totalChars -= history.removeFirst().length
+            while (history.size > MAX_EVENTS || totalChars > MAX_CHARS) {
+                totalChars -= history.removeFirst().length
+            }
             events = history
         }
     }
@@ -56,6 +61,28 @@ object AdbDiagnostics {
             writeScheduled = true
             writer.schedule({ persist(appContext) }, 1, TimeUnit.SECONDS)
         }
+    }
+
+    fun recordVerbose(context: Context, message: String) {
+        if (verboseEnabled(context)) record(context, message)
+    }
+
+    fun verboseEnabled(context: Context): Boolean =
+        context.applicationContext.getSharedPreferences(SETTINGS, Context.MODE_PRIVATE)
+            .getBoolean(VERBOSE, false)
+
+    fun setVerboseEnabled(context: Context, enabled: Boolean) {
+        context.applicationContext.getSharedPreferences(SETTINGS, Context.MODE_PRIVATE)
+            .edit().putBoolean(VERBOSE, enabled).apply()
+    }
+
+    @Synchronized
+    fun clear(context: Context) {
+        events = ArrayDeque()
+        totalChars = 0
+        context.applicationContext.getSharedPreferences(PREFERENCES, Context.MODE_PRIVATE)
+            .edit().clear().apply()
+        writeScheduled = false
     }
 
     @Synchronized

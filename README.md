@@ -1,13 +1,14 @@
-# Nomad DEX
+# NomadDEX
 
-Nomad DEX is an independent Android application for running Samsung DeX on a
-compatible Samsung smartphone's internal display. It activates the DeX desktop
-locally and renders it fullscreen on the phone; it does not require root or a
-companion app.
+NomadDEX is my personal, non-commercial project for running Samsung DeX on my
+Samsung Galaxy S25 (SM-S931B) running Android 15 (API 35) and One UI 7.0. It is
+being made publicly available for other members of the Samsung DeX community
+who may find it useful. It activates DeX locally and renders the desktop
+fullscreen on the phone; it does not require root or a companion app.
 
-> **Compatibility:** Physical operation has been confirmed on a Samsung Galaxy
-> S25 running Android 15 and One UI 7.0. Other devices and firmware versions are
-> not confirmed.
+Compatibility with other devices, Android versions, and One UI releases is not
+guaranteed or actively supported. Anyone interested in extending compatibility
+or functionality is welcome to fork the repository.
 
 ## Download
 
@@ -17,22 +18,13 @@ See the [GitHub Releases page](https://github.com/denartes/NomadDEX/releases)
 for newer versions. Each release includes a SHA-256 checksum file; verify it
 before installing.
 
-## Screenshots
-
-No distributable screenshots are available yet. Add genuine, current-device
-screenshots under `docs/images/` and replace these placeholders:
-
-- `[Screenshot placeholder: main screen and Start DeX button]`
-- `[Screenshot placeholder: DeX desktop displayed on the phone]`
-- `[Screenshot placeholder: Troubleshooting and diagnostics]`
-
-Do not use mockups as screenshots of working application behavior.
-
 ## Features
 
 - Starts and displays Samsung DeX on the phone's internal screen.
 - Fullscreen landscape H.264 desktop rendering.
-- Relative trackpad cursor, touch gestures, physical mouse, and keyboard input.
+- Touchscreen trackpad gestures, physical mouse, and keyboard input.
+- Native Samsung DeX cursor driven by a virtual UHID mouse, with automatic
+  MotionEvent fallback if UHID setup or runtime input fails.
 - Wireless debugging pairing with a saved Android Keystore identity.
 - DeX session and viewer reconnection support.
 - Troubleshooting status and diagnostics.
@@ -41,12 +33,11 @@ Do not use mockups as screenshots of working application behavior.
 
 ## Requirements and compatibility
 
-- Android 12 or later (Wireless debugging pairing).
-- Samsung Galaxy S25 with Android 15 and One UI 7.0 is the only configuration
-  confirmed by physical-device testing.
+- Samsung Galaxy S25 (SM-S931B), Android 15 (API 35), One UI 7.0 is the
+  development and device-tested configuration.
 - Wireless debugging must be available and enabled.
-- Other Samsung models, Android releases, and One UI versions may not support
-  the undocumented display APIs used by the app.
+- The app uses Samsung's undocumented DeX display APIs. Other configurations
+  are untested and are not actively supported.
 
 ## Installation
 
@@ -101,13 +92,14 @@ updates and preserve that installation's data and pairing identity.
 | Two-finger tap | Right-click at the cursor. |
 | Two-finger vertical swipe | Scroll the DeX desktop. |
 
-The cursor is a visible white desktop arrow with a black outline. It stays at
-its desktop position when a finger is lifted. The custom arrow is hidden while
-an enabled external mouse is detected so it does not duplicate DeX's native
-mouse cursor; internal, disabled, virtual and NomadDEX UHID devices are not
-counted as physical mice. Android device metadata is a heuristic and does not
-confirm which display a mouse controls. Touchscreen trackpad input remains
-available. Touch-slop and scroll sensitivity can be adjusted in Troubleshooting.
+The normal pointer is Samsung DeX's native cursor, controlled through a virtual
+UHID mouse. The custom white arrow is only used when MotionEvent input is active
+and is hidden while a physical mouse is detected. Internal, disabled, virtual,
+and NomadDEX UHID devices are not counted as physical mice. Android input-device
+metadata is a heuristic. MotionEvent fallback can be forced from
+Troubleshooting; otherwise UHID initialization and runtime failures select it
+automatically. Samsung manages routing of the virtual mouse. Touch and scroll
+sensitivity can be adjusted in Troubleshooting.
 
 ## Mouse, keyboard, and session behavior
 
@@ -118,62 +110,11 @@ to the app recreates the video surface and reconnects the viewer where the
 session and local helper remain available. Stop DeX explicitly to terminate the
 session.
 
-Troubleshooting contains an off-by-default **Experimental: non-focusable touch
-viewer** setting for investigating context-menu dismissal. It takes effect the
-next time the viewer opens and may prevent keyboard or system navigation input
-and affect immersive mode or desktop previews. The alternative **Experimental:
-separate non-focusable touch layer** keeps the ViewerActivity window focusable
-and forwards touchscreen, mouse, and scroll input through a transparent,
-touchable application-panel window that cannot take focus. The two focus
-experiments are mutually exclusive. The alternative leaves the existing
-keyboard forwarding handler on the focusable viewer window while testing
-whether trackpad touches can avoid taking DeX focus.
-
-Separately enable **Experimental: display composition diagnostics** to collect
-best-effort window-focus, SurfaceFlinger layer-name/composition-state, and
-video-frame snapshots during trackpad use. This option takes effect when the
-viewer next opens and works in either focus mode, so normal and non-focusable
-behavior can be compared. Layer names are sampled while the cursor moves (at
-most once every three seconds) and compared with the first snapshot to
-highlight changes; Android may not expose all display composition details.
-These snapshots may include application and window names. Use **Exit
-experiment**, disable the selected focus experiment in Troubleshooting, and
-stop and restart the session to return to the normal viewer. Turn off
-composition diagnostics when the comparison is complete. Review diagnostics
-before sharing them: focus and layer snapshots may include window and
-application names.
-
-Troubleshooting also has an off-by-default **Experimental: virtual UHID mouse
-input** setting. When enabled for a new session, the privileged shell service
-tries to create a `/dev/uhid` mouse and associate it with the active DeX display
-using Android 15's display-association API. Its UHID event format follows the
-Linux UHID interface and scrcpy's Android 15 approach in
-[PR #6009](https://github.com/Genymobile/scrcpy/pull/6009). Trackpad movement,
-clicks, dragging and scrolling are sent through that device; keyboard
-forwarding remains on the existing path. Relative movement follows Android's
-mouse pointer speed and acceleration settings, so use the native DeX cursor as
-the visual position for clicks. If creation, permissions, display association,
-or Android device recognition fails, the session records the reason and uses
-MotionEvent input instead. An additional off-by-default **allow native UHID
-display routing** option skips the explicit display association; Samsung then
-chooses the pointer destination. Disconnect physical mice, test native DeX
-cursor movement and a harmless click, and select **Native cursor and click
-work** only after observing both. Until then the custom cursor remains visible
-and may not match the native cursor position; select **Use Motion fallback**
-if the test fails. This can be tested together with the separate
-non-focusable touch-layer experiment. Samsung Wireless DeX pointer-flow behavior
-may vary; scrcpy
-[issue #6451](https://github.com/Genymobile/scrcpy/issues/6451) reports pointer
-recentering and a freeze/reboot when Flow pointer is used on Android 16, with a
-later scrcpy change suspected but not confirmed as the cause. Test pointer-flow
-cautiously. Disable the UHID setting and restart the session to return to
-MotionEvent input.
-
-The shell records targeted input viewport and physical/virtual mouse information,
-including on recognition failure before destroying the device. These diagnostics
-can contain device identifiers; review them before sharing.
-Recognition and association-call success do not prove that the native cursor
-is visible or routed to the intended display.
+Touch input is handled in a separate non-focusable layer while the viewer
+retains focus for keyboard forwarding. UHID uses no explicit display
+association, leaving native pointer routing to Samsung. Relative movement
+follows Android's mouse pointer speed and acceleration settings. Troubleshooting
+includes a force-MotionEvent option and bounded, optionally verbose diagnostics.
 
 While a DeX session is running, Troubleshooting can capture a PNG screenshot
 directly from the active DeX display through the privileged shell service.
@@ -244,10 +185,10 @@ no private key belongs in this repository.
   flow, and review Troubleshooting diagnostics. Do not assume a successful APK
   build proves hardware input works.
 - **Collecting input diagnostics:** Reproduce the interaction, return to
-  Troubleshooting, and use **Copy diagnostics** or **Save diagnostics**. The
-  recent history includes touch, gesture, injected mouse events, and input device
-  names, descriptors and identifiers. Review it for device or network information
-  before sharing. An accepted asynchronous
+  Troubleshooting, and use **Copy diagnostics** or **Save diagnostics**. Enable
+  verbose diagnostics only when needed. The bounded history may include input
+  device names, descriptors, and identifiers. Review it for device or network
+  information before sharing. An accepted asynchronous
   injection indicates it was queued, not necessarily delivered to a window.
 - **DeX display not found or ambiguous:** Confirm the device/firmware is
   compatible. The app deliberately refuses to guess between multiple candidate
@@ -264,11 +205,12 @@ Install JDK 17, Android SDK platform 37/build tools 37, and Gradle 8.13. Then:
 ./gradlew testDebugUnitTest assembleDebug
 ```
 
-The debug APK is written to
+The automated Android workflow runs unit tests and uploads the installable,
+debug-signed APK as a GitHub Actions artifact. The local debug APK is written to
 `app/build/outputs/apk/debug/app-debug.apk` and uses Android's debug signing
 key. It is not signed with the release identity and is not suitable for
-upgrading a release installation. GitHub Actions runs tests and uploads a
-short-lived debug artifact for CI inspection.
+upgrading a release installation. Release builds use a persistent signing
+identity to support in-place updates.
 
 ### Release signing configuration
 

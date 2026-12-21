@@ -29,7 +29,6 @@ internal data class MouseDeviceInfo(
 
 internal fun customCursorVisible(
     hardwareMousePresent: Boolean,
-    confirmedBackend: MouseInputBackend?,
-    nativePointerVerified: Boolean = false
+    activeBackend: MouseInputBackend?
 ): Boolean =
-    !hardwareMousePresent && !(confirmedBackend == MouseInputBackend.UHID && nativePointerVerified)
+    !hardwareMousePresent && activeBackend != MouseInputBackend.UHID_AUTO

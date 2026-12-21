@@ -23,11 +23,19 @@ class InputServiceProtocolTest {
     @Test
     fun backendSelectionAcceptsOnlyKnownValues() {
         assertEquals(MouseInputBackend.MOTION, MouseInputBackend.fromWire("MOTION"))
-        assertEquals(MouseInputBackend.UHID, MouseInputBackend.fromWire("UHID"))
         assertEquals(MouseInputBackend.UHID_AUTO, MouseInputBackend.fromWire("UHID_AUTO"))
+        assertThrows(IllegalStateException::class.java) {
+            MouseInputBackend.fromWire("UHID")
+        }
         assertThrows(IllegalStateException::class.java) {
             MouseInputBackend.fromWire("UNKNOWN")
         }
+    }
+
+    @Test
+    fun sessionDefaultsToSamsungManagedUhidUnlessMotionFallbackIsForced() {
+        assertEquals(MouseInputBackend.UHID_AUTO, MouseInputBackend.sessionDefault(false))
+        assertEquals(MouseInputBackend.MOTION, MouseInputBackend.sessionDefault(true))
     }
 
     @Test
@@ -36,7 +44,7 @@ class InputServiceProtocolTest {
             val lines = mutableListOf<String>()
             InputServiceProtocol.sendStartup(
                 2,
-                "Mouse input backend requested=UHID active=MOTION; keyboard forwarding uses MotionEvent input.",
+                "Mouse input backend requested=UHID_AUTO active=MOTION; keyboard forwarding uses MotionEvent input.",
                 listOf("UHID initialization failed"),
                 { lines += it },
                 { lines += "INPUT: $it" }
@@ -53,12 +61,12 @@ class InputServiceProtocolTest {
     fun acceptsEarlierServerDiagnosticsButRequiresMatchingReady() {
         val diagnostics = mutableListOf<String>()
         val reader = StringReader(
-            "INPUT: Mouse input backend requested=UHID active=UHID; keyboard forwarding uses MotionEvent input.\n" +
+            "INPUT: Mouse input backend requested=UHID_AUTO active=UHID_AUTO; keyboard forwarding uses MotionEvent input.\n" +
                 "INPUT: virtual mouse recognized\nREADY:2\nINPUT: subsequent message\n"
         ).buffered()
         InputServiceProtocol.awaitReady(reader, 2, diagnostics::add)
         assertEquals(2, diagnostics.size)
-        assertEquals(MouseInputBackend.UHID, InputServiceProtocol.reportedBackend(diagnostics.first()))
+        assertEquals(MouseInputBackend.UHID_AUTO, InputServiceProtocol.reportedBackend(diagnostics.first()))
         assertEquals("INPUT: subsequent message", reader.readLine())
         assertThrows(IllegalStateException::class.java) {
             InputServiceProtocol.awaitReady(StringReader("INPUT: diagnostic\nREADY:3\n").buffered(), 2) {}
@@ -76,10 +84,10 @@ class InputServiceProtocolTest {
         assertEquals(null, InputServiceProtocol.reportedBackend("UHID requested"))
         assertEquals(null, InputServiceProtocol.reportedBackend("INPUT: unrelated active=UHID"))
         assertEquals(MouseInputBackend.MOTION, InputServiceProtocol.reportedBackend(
-            "INPUT: Mouse input backend requested=UHID active=MOTION; keyboard forwarding uses MotionEvent input."
+            "INPUT: Mouse input backend requested=UHID_AUTO active=MOTION; keyboard forwarding uses MotionEvent input."
         ))
-        assertEquals(MouseInputBackend.UHID, InputServiceProtocol.reportedBackend(
-            "INPUT: Mouse input backend requested=UHID active=UHID; keyboard forwarding uses MotionEvent input."
+        assertEquals(MouseInputBackend.UHID_AUTO, InputServiceProtocol.reportedBackend(
+            "INPUT: Mouse input backend requested=UHID_AUTO active=UHID_AUTO; keyboard forwarding uses MotionEvent input."
         ))
         assertEquals(MouseInputBackend.MOTION, InputServiceProtocol.reportedBackend(
             "INPUT: Mouse input backend changed active=MOTION after UHID runtime failure."
@@ -105,8 +113,8 @@ class InputServiceProtocolTest {
                             }
                             InputServiceProtocol.sendStartup(
                                 2,
-                                "Mouse input backend requested=UHID active=" +
-                                    if (connection == 0) "UHID;" else "MOTION;",
+                                "Mouse input backend requested=UHID_AUTO active=" +
+                                    if (connection == 0) "UHID_AUTO;" else "MOTION;",
                                 emptyList(),
                                 ::send,
                                 { send("INPUT: $it") }
@@ -130,7 +138,7 @@ class InputServiceProtocolTest {
                         writer.flush()
                         InputServiceProtocol.awaitReady(reader, 2) { error("Unexpected diagnostic") }
                         assertEquals(
-                            if (connection == 0) MouseInputBackend.UHID else MouseInputBackend.MOTION,
+                            if (connection == 0) MouseInputBackend.UHID_AUTO else MouseInputBackend.MOTION,
                             InputServiceProtocol.reportedBackend(reader.readLine())
                         )
                         writer.write("D 4 5\n")

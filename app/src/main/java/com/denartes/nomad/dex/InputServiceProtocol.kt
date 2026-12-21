@@ -53,10 +53,12 @@ object InputServiceProtocol {
 
 enum class MouseInputBackend(val wireValue: String) {
     MOTION("MOTION"),
-    UHID("UHID"),
     UHID_AUTO("UHID_AUTO");
 
     companion object {
+        fun sessionDefault(forceMotionFallback: Boolean): MouseInputBackend =
+            if (forceMotionFallback) MOTION else UHID_AUTO
+
         fun fromWire(value: String?): MouseInputBackend =
             entries.firstOrNull { it.wireValue == value }
                 ?: error("Unsupported mouse input backend.")

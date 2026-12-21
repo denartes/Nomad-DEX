@@ -23,6 +23,7 @@ import java.io.File
 
 class TroubleshootingActivity : Activity() {
     private var diagnostics = ""
+    private lateinit var diagnosticsOutput: TextView
 
     override fun onCreate(savedInstanceState: Bundle?) {
         super.onCreate(savedInstanceState)
@@ -32,6 +33,7 @@ class TroubleshootingActivity : Activity() {
             orientation = LinearLayout.VERTICAL
             setPadding(24.dp, 24.dp, 24.dp, 24.dp)
         }
+
         content.addView(TextView(this).apply {
             text = getString(R.string.troubleshooting)
             textSize = 24f
@@ -39,6 +41,58 @@ class TroubleshootingActivity : Activity() {
         content.addView(TextView(this).apply {
             text = getString(R.string.diagnostics_privacy_warning)
         })
+        val pointerSettings = getSharedPreferences(PointerSettings.PREFERENCES, MODE_PRIVATE)
+        val displayId = intent.getIntExtra(EXTRA_DISPLAY_ID, -1)
+        val displayWidth = intent.getIntExtra(EXTRA_DISPLAY_WIDTH, 0)
+        val displayHeight = intent.getIntExtra(EXTRA_DISPLAY_HEIGHT, 0)
+        val activeBackend = if (displayId > 0) {
+            pointerSettings.getString(
+                PointerSettings.ACTIVE_MOUSE_BACKEND,
+                intent.getStringExtra(EXTRA_MOUSE_BACKEND)
+                    ?: if (pointerSettings.getBoolean(PointerSettings.FORCE_MOTION_FALLBACK, false)) {
+                        MouseInputBackend.MOTION.wireValue
+                    } else MouseInputBackend.UHID_AUTO.wireValue
+            )
+        } else "Not active"
+        addStatusLine(
+            content,
+            "Connection",
+            intent.getStringExtra(EXTRA_STATUS) ?: "Not connected"
+        )
+        addStatusLine(
+            content,
+            "DeX session",
+            "${intent.getStringExtra(EXTRA_SESSION_STATUS) ?: "Unknown"}" +
+                if (displayId > 0) " (display $displayId)" else ""
+        )
+        addStatusLine(content, "Device", "${Build.MANUFACTURER} ${Build.MODEL}")
+        addStatusLine(
+            content,
+            "Android",
+            "${Build.VERSION.RELEASE} (API ${Build.VERSION.SDK_INT})"
+        )
+        addStatusLine(content, "One UI", oneUiVersion())
+        addStatusLine(content, "Firmware build", Build.DISPLAY)
+        addStatusLine(
+            content,
+            "DeX display",
+            if (displayId > 0 && displayWidth > 0 && displayHeight > 0) {
+                "$displayId · ${displayWidth}×$displayHeight"
+            } else "Not active"
+        )
+        addStatusLine(content, "Mouse input backend", activeBackend ?: "Unknown")
+        addStatusLine(
+            content,
+            "Physical mouse",
+            if (pointerSettings.getBoolean(PointerSettings.PHYSICAL_MOUSE_CONNECTED, false)) {
+                "Connected"
+            } else "Not detected"
+        )
+        addStatusLine(
+            content,
+            "Last meaningful error",
+            intent.getStringExtra(EXTRA_LAST_FAILURE) ?: lastMeaningfulError() ?: "None"
+        )
         content.addView(Button(this).apply {
             text = getString(R.string.copy_diagnostics)
             setOnClickListener {
@@ -60,6 +114,31 @@ class TroubleshootingActivity : Activity() {
                     },
                     SAVE_DIAGNOSTICS
                 )
+            }
+        })
+        content.addView(Button(this).apply {
+            text = getString(R.string.clear_diagnostics)
+            setOnClickListener {
+                AdbDiagnostics.clear(this@TroubleshootingActivity)
+                diagnostics = buildDiagnostics()
+                diagnosticsOutput.text = diagnostics
+            }
+        })
+        content.addView(CheckBox(this).apply {
+            text = getString(R.string.force_motion_fallback)
+            isChecked = pointerSettings.getBoolean(PointerSettings.FORCE_MOTION_FALLBACK, false)
+            setOnCheckedChangeListener { _, checked ->
+                pointerSettings.edit().putBoolean(PointerSettings.FORCE_MOTION_FALLBACK, checked).apply()
+            }
+        })
+        content.addView(TextView(this).apply {
+            text = getString(R.string.force_motion_fallback_description)
+        })
+        content.addView(CheckBox(this).apply {
+            text = getString(R.string.verbose_diagnostics)
+            isChecked = AdbDiagnostics.verboseEnabled(this@TroubleshootingActivity)
+            setOnCheckedChangeListener { _, checked ->
+                AdbDiagnostics.setVerboseEnabled(this@TroubleshootingActivity, checked)
             }
         })
         if (intent.getBooleanExtra(EXTRA_CAPTURE_AVAILABLE, false)) {
@@ -117,85 +196,24 @@ class TroubleshootingActivity : Activity() {
                 }
             })
         }
-        val pointerSettings = getSharedPreferences(PointerSettings.PREFERENCES, MODE_PRIVATE)
-        content.addView(CheckBox(this).apply {
-            text = getString(R.string.experiment_non_focusable)
-            isChecked = pointerSettings.getBoolean(PointerSettings.EXPERIMENT_NON_FOCUSABLE, false) &&
-                !pointerSettings.getBoolean(PointerSettings.EXPERIMENT_TOUCH_ONLY_WINDOW, false)
-            setOnCheckedChangeListener { _, checked ->
-                pointerSettings.edit()
-                    .putBoolean(PointerSettings.EXPERIMENT_NON_FOCUSABLE, checked)
-                    .putBoolean(
-                        PointerSettings.EXPERIMENT_TOUCH_ONLY_WINDOW,
-                        if (checked) false else pointerSettings.getBoolean(
-                            PointerSettings.EXPERIMENT_TOUCH_ONLY_WINDOW,
-                            false
-                        )
-                    )
-                    .apply()
-            }
-        })
         content.addView(TextView(this).apply {
-            text = getString(R.string.experiment_non_focusable_warning)
+            text = getString(R.string.detailed_diagnostics)
+            textSize = 18f
+            setPadding(0, 20.dp, 0, 4.dp)
         })
-        content.addView(CheckBox(this).apply {
-            text = getString(R.string.experiment_touch_only_window)
-            isChecked = pointerSettings.getBoolean(PointerSettings.EXPERIMENT_TOUCH_ONLY_WINDOW, false)
-            setOnCheckedChangeListener { _, checked ->
-                pointerSettings.edit()
-                    .putBoolean(PointerSettings.EXPERIMENT_TOUCH_ONLY_WINDOW, checked)
-                    .putBoolean(
-                        PointerSettings.EXPERIMENT_NON_FOCUSABLE,
-                        if (checked) false else pointerSettings.getBoolean(
-                            PointerSettings.EXPERIMENT_NON_FOCUSABLE,
-                            false
-                        )
-                    )
-                    .apply()
-            }
-        })
-        content.addView(TextView(this).apply {
-            text = getString(R.string.experiment_touch_only_window_warning)
-        })
-        content.addView(CheckBox(this).apply {
-            text = getString(R.string.experiment_composition_diagnostics)
-            isChecked = pointerSettings.getBoolean(PointerSettings.EXPERIMENT_COMPOSITION_DIAGNOSTICS, false)
-            setOnCheckedChangeListener { _, checked ->
-                pointerSettings.edit()
-                    .putBoolean(PointerSettings.EXPERIMENT_COMPOSITION_DIAGNOSTICS, checked)
-                    .apply()
-            }
-        })
-        content.addView(TextView(this).apply {
-            text = getString(R.string.experiment_composition_diagnostics_warning)
-        })
-        content.addView(CheckBox(this).apply {
-            text = getString(R.string.experiment_uhid_mouse)
-            isChecked = pointerSettings.getBoolean(PointerSettings.EXPERIMENT_UHID_MOUSE, false)
-            setOnCheckedChangeListener { _, checked ->
-                pointerSettings.edit()
-                    .putBoolean(PointerSettings.EXPERIMENT_UHID_MOUSE, checked)
-                    .apply()
-            }
-        })
-        content.addView(TextView(this).apply {
-            text = getString(R.string.experiment_uhid_mouse_warning)
-        })
-        content.addView(CheckBox(this).apply {
-            text = getString(R.string.experiment_uhid_auto)
-            isChecked = pointerSettings.getBoolean(PointerSettings.EXPERIMENT_UHID_AUTO, false)
-            setOnCheckedChangeListener { _, checked ->
-                pointerSettings.edit().putBoolean(PointerSettings.EXPERIMENT_UHID_AUTO, checked).apply()
-            }
-        })
-        content.addView(TextView(this).apply {
-            text = getString(R.string.experiment_uhid_auto_warning)
-        })
-        content.addView(TextView(this).apply {
+        diagnosticsOutput = TextView(this).apply {
             text = diagnostics
-            textSize = 15f
-            setPadding(0, 20.dp, 0, 20.dp)
-        })
+            textSize = 13f
+            setPadding(8.dp, 8.dp, 8.dp, 8.dp)
+        }
+        content.addView(ScrollView(this).apply {
+            isFillViewport = true
+            isNestedScrollingEnabled = true
+            addView(diagnosticsOutput)
+        }, LinearLayout.LayoutParams(
+            LinearLayout.LayoutParams.MATCH_PARENT,
+            220.dp
+        ))
         addSensitivityControl(
             content,
             pointerSettings,
@@ -278,12 +296,56 @@ class TroubleshootingActivity : Activity() {
             setOnClickListener { finish() }
         })
         content.gravity = Gravity.CENTER_VERTICAL
-        setContentView(ScrollView(this).apply { addView(content) })
+        setContentView(ScrollView(this).apply {
+            isFillViewport = true
+            isNestedScrollingEnabled = true
+            addView(content)
+        })
     }
+
+    private fun addStatusLine(parent: LinearLayout, label: String, value: String) {
+        parent.addView(TextView(this).apply {
+            text = "$label: $value"
+            setPadding(0, 3.dp, 0, 3.dp)
+        })
+    }
+
+    private fun oneUiVersion(): String =
+        runCatching { Settings.System.getString(contentResolver, "sem_os_version") }
+            .getOrNull()
+            ?.takeIf(String::isNotBlank)
+            ?: "Unavailable"
+
+    private fun lastMeaningfulError(): String? =
+        AdbDiagnostics.read(this).lastOrNull { entry ->
+            listOf(" failed", "failure", " error", "denied", "unavailable").any {
+                entry.contains(it, ignoreCase = true)
+            }
+        }
 
     private fun buildDiagnostics(): String = buildString {
         appendLine("Android: ${Build.VERSION.RELEASE} (API ${Build.VERSION.SDK_INT})")
+        appendLine("One UI: ${oneUiVersion()}")
         appendLine("Device: ${Build.MANUFACTURER} ${Build.MODEL}")
+        appendLine("Firmware: ${Build.DISPLAY}")
+        appendLine("DeX session: ${intent.getStringExtra(EXTRA_SESSION_STATUS) ?: "Unknown"}")
+        val displayId = intent.getIntExtra(EXTRA_DISPLAY_ID, -1)
+        val width = intent.getIntExtra(EXTRA_DISPLAY_WIDTH, 0)
+        val height = intent.getIntExtra(EXTRA_DISPLAY_HEIGHT, 0)
+        appendLine("DeX display: ${if (displayId > 0) "$displayId ${width}x$height" else "Not active"}")
+        val activeBackend = if (displayId > 0) {
+            getSharedPreferences(PointerSettings.PREFERENCES, MODE_PRIVATE)
+                .getString(
+                    PointerSettings.ACTIVE_MOUSE_BACKEND,
+                    intent.getStringExtra(EXTRA_MOUSE_BACKEND) ?: "Unknown"
+                )
+        } else "Not active"
+        appendLine("Mouse input backend: $activeBackend")
+        appendLine("Physical mouse: ${
+            if (getSharedPreferences(PointerSettings.PREFERENCES, MODE_PRIVATE)
+                    .getBoolean(PointerSettings.PHYSICAL_MOUSE_CONNECTED, false)
+            ) "Connected" else "Not detected"
+        }")
         appendLine("Local network access: ${permissionStatus(EXTRA_LOCAL_NETWORK_ALLOWED)}")
         appendLine("Notifications: ${permissionStatus(EXTRA_NOTIFICATIONS_ALLOWED)}")
         appendLine("Local ADB identity present: ${intent.getBooleanExtra(EXTRA_IDENTITY_PRESENT, false)}")
@@ -298,7 +360,7 @@ class TroubleshootingActivity : Activity() {
         }
         appendLine()
         appendLine("Latest status: ${intent.getStringExtra(EXTRA_STATUS) ?: "No diagnostic status available."}")
-        append("Last failure: ${intent.getStringExtra(EXTRA_LAST_FAILURE) ?: "None"}")
+        append("Last failure: ${intent.getStringExtra(EXTRA_LAST_FAILURE) ?: lastMeaningfulError() ?: "None"}")
         appendLine()
         appendLine()
         appendLine("Recent ADB diagnostics:")
@@ -488,5 +550,10 @@ class TroubleshootingActivity : Activity() {
         const val EXTRA_CONNECTION_PORT = "com.denartes.nomad.dex.TROUBLESHOOTING_CONNECTION_PORT"
         const val EXTRA_LOCAL_NETWORK_ALLOWED = "com.denartes.nomad.dex.TROUBLESHOOTING_LOCAL_NETWORK"
         const val EXTRA_NOTIFICATIONS_ALLOWED = "com.denartes.nomad.dex.TROUBLESHOOTING_NOTIFICATIONS"
+        const val EXTRA_SESSION_STATUS = "com.denartes.nomad.dex.TROUBLESHOOTING_SESSION_STATUS"
+        const val EXTRA_DISPLAY_ID = "com.denartes.nomad.dex.TROUBLESHOOTING_DISPLAY_ID"
+        const val EXTRA_DISPLAY_WIDTH = "com.denartes.nomad.dex.TROUBLESHOOTING_DISPLAY_WIDTH"
+        const val EXTRA_DISPLAY_HEIGHT = "com.denartes.nomad.dex.TROUBLESHOOTING_DISPLAY_HEIGHT"
+        const val EXTRA_MOUSE_BACKEND = "com.denartes.nomad.dex.TROUBLESHOOTING_MOUSE_BACKEND"
     }
 }
